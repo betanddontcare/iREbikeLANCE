@@ -65,7 +65,7 @@ NOW, HANDLED, REQUEST, BACK, AWAY, MOVE_START, MOVE_END, LOG, TRUCK_LOG, STREET,
 N_COUNTERS = 11
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _nearest_with_bikes(world, state, station):
     for place in range(world.nearby.shape[1]):
         neighbour = world.nearby[station, place]
@@ -76,7 +76,7 @@ def _nearest_with_bikes(world, state, station):
     return -1
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _rent(world, requests, state, request, station, minute, outcome):
     """Give a bike to the user if one works. Returns whether the ride started."""
     bikes = state.bikes[station]
@@ -98,7 +98,7 @@ def _rent(world, requests, state, request, station, minute, outcome):
     return True
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _return_bikes(world, state, minute):
     """Rides that end now. A user who finds no free rack rides on to the nearest station that has one."""
     request = state.ride_list[minute]
@@ -124,7 +124,7 @@ def _return_bikes(world, state, minute):
         request = following
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _start_next_stop(trucks, truck):
     """Send the truck to its next planned stop."""
     place, station = trucks.place[truck], trucks.stops[truck, 0]
@@ -135,7 +135,7 @@ def _start_next_stop(trucks, truck):
     trucks.status[truck] = DRIVING
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _work(world, state, trucks, minute):
     """Finish everything that trucks were to finish by now and start what comes next."""
     depot = len(state.bikes)
@@ -191,7 +191,7 @@ def _work(world, state, trucks, minute):
     return True
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _advance(world, requests, background, trucks, state):
     """Simulate until a truck needs a decision. Returns its number, FINISHED or LOG_FULL."""
     counters = state.counters

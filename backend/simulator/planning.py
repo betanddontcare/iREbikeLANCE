@@ -55,7 +55,7 @@ def weather_factors(weather, hours):
     return 1 - 0.5 * (1 - suitability), 1 + 0.3 * (1 - suitability)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _expected_loss(demand, returns, usable, memory_hours, trip_value, racks, crowding_cost):
     """Expected loss for each hour, station and number of bikes there: trips not served and crowded racks.
 

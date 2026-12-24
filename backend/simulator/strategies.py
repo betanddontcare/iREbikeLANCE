@@ -81,7 +81,7 @@ class SimpleRule(Strategy):
         return [(source, load), (destination, -load)]
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _expected(bikes, planned, demand, returns, usable, minutes):
     """Bikes expected at each station after the given time."""
     result = np.empty(len(bikes))
@@ -92,7 +92,7 @@ def _expected(bikes, planned, demand, returns, usable, minutes):
     return result
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _between(values, bikes):
     """Value for a number of bikes that need not be whole."""
     bikes = min(max(bikes, 0.0), float(MOST_BIKES))
@@ -100,7 +100,7 @@ def _between(values, bikes):
     return values[low] + (values[low + 1] - values[low]) * (bikes - low)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _effects(value, hour, stock, capacity):
     """Trips lost when 0, 1, 2... bikes leave a station, and trips saved when they come in this or a later hour."""
     stations = len(stock)
@@ -117,7 +117,7 @@ def _effects(value, hour, stock, capacity):
     return losses, gains
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def best_tours(losses, gains, stock, position, drive_minutes, drive_km, capacity, stop_minutes, bike_minutes,
                km_cost, bike_cost, most_destinations, count):
     """The best tours for a truck: bikes from one station to one or more others.

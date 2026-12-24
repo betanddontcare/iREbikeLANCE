@@ -49,7 +49,7 @@ def recorded_demand(dataset, start, end):
     )
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _time_at_levels(minutes, bikes, hours):
     """Hours that each station spent at each level, by hour since the start."""
     exposure = np.zeros((hours, bikes.shape[1], LEVELS), dtype=np.float32)
@@ -86,7 +86,7 @@ def expected_rentals(usable, people):
     return rentals
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _time_to_rent(exposure, people_per_hour, gap_hours, possible, counted):
     """Hours of each station weighted by the chance to rent, and rentals expected at each level.
 
@@ -323,7 +323,7 @@ class DemandModel:
         )
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _draw_donors(origin, cell, offsets, luck):
     """Choose a recorded trip from the same station and a similar hour of the same type of day."""
     donor = np.full(len(origin), -1, dtype=np.int64)
