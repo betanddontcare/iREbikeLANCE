@@ -17,10 +17,12 @@ The core challenge addressed is the inherent demand imbalance in BSS, where stat
     *   🌦️ **Weather Integration:** View weather conditions corresponding to selected snapshots.
     *   ⚙️ **Customizable Reward Function:** Interactively define and tune weights for various components of the RL agent's reward signal (e.g., penalties for empty/full stations, trip failures, movement costs; bonuses for successful trips, diversity, proactive moves).
     *   🧠 **RL Agent Training Control:** Configure training parameters (number of stations, training steps, learning rate, device, etc.) and initiate the training process.
+    *   🧭 **Selectable Learning Approaches:** Choose what the agent decides about, how it is rewarded, which algorithm trains it (PPO or A2C) and what it sees, or start from a ready-made set.
     *   📊 **Live Training Monitoring:** Track training progress, view real-time logs, and observe key performance metrics (reward, success rate, distribution error).
     *   📈 **Comprehensive Results & Charts:** Analyze detailed training outcomes, including performance metrics and visualizations of learning curves.
-    *   ⚖️ **Model Comparison:** Evaluate your trained agent against a baseline model under identical test conditions.
-    *   💾 **Model Download:** Download the trained PPO agent for further use or analysis.
+    *   ⚖️ **Model Comparison:** Evaluate your trained agent against strategies that do not learn (no moves, random decisions, a simple rule) under identical test conditions.
+    *   🧪 **Experiments:** Every training is kept with its settings, so different approaches and reward weights can be compared on the same test days, also after a restart.
+    *   💾 **Model Download:** Download the trained agent with its normalization statistics, settings and results for further use or analysis.
 *   **Sophisticated Backend (Flask, Python):**
     *   🔩 **PPO-Based RL Agent:** Utilizes Proximal Policy Optimization for stable and efficient learning of rebalancing policies.
     *   🏙️ **Realistic Simulation Environment:** Custom Gym-compliant environment powered by historical BSS data from Warsaw (over 300 stations, extensive trip/weather/attribute data).
@@ -45,9 +47,34 @@ This project builds upon and extends concepts from recent research in BSS rebala
 
 ---
 
-## 📊 Performance Highlights
+## 📊 Results
 
-Based on extensive simulations using historical data from Warsaw's BSS:
+### Current version
+
+Test on 16-22 November 2023, days that were not used in the training (15 May - 15 November 2023), for the 100 busiest stations and the default reward weights. The results of the agents are averages of four trainings with different random seeds (± standard deviation).
+
+| Strategy | Successful trips [%] | Reward per day | Bikes moved per day | Moves per day | Distance per move [km] |
+| --- | --- | --- | --- | --- | --- |
+| No Moves | 65.2 | -44.4 | 0 | 0 | 0.0 |
+| Baseline (Random) | 61.7 ± 0.5 | -52.1 ± 0.7 | 157 ± 5 | 54 ± 1 | 5.2 ± 0.1 |
+| Simple Rule | 72.6 | -29.1 | 105 | 49 | 4.3 |
+| Simple Rule + Forecast | 74.0 | -26.9 | 129 | 61 | 4.4 |
+| Agent: Article, 100,000 steps | 63.4 ± 0.5 | -48.1 ± 0.9 | 35 ± 4 | 15 ± 3 | 5.3 ± 1.0 |
+| Agent: Candidate stations, 500,000 steps | 72.8 ± 0.2 | -28.7 ± 0.7 | 91 ± 3 | 48 ± 2 | 4.3 ± 0.1 |
+
+*   The agent that chooses among candidate stations reaches the level of the simple rule and moves fewer bikes. It does not beat the rule that also uses the demand forecast.
+*   The agent that chooses among all pairs of stations does better than random decisions, but not better than leaving the bikes alone. This is the starting point for your own experiments.
+
+To repeat the test (about half an hour on two processor cores; the numbers may differ slightly on another computer):
+
+```bash
+cd backend
+python benchmark.py --seeds 42 1 2 3
+```
+
+### Published earlier
+
+These results come from the [research paper](https://www.researchgate.net/publication/391807731_Intelligent_Rebalancing_Reinforcement_Learning_Agent_for_Optimal_Bike-Sharing_Distribution_Powered_by_Historical_Usage_Data) behind this project. Later versions of the software corrected the simulation, the training and the test (see the [changelog](./CHANGELOG.md)), so their results are different and should not be compared with these.
 
 *   **Significant Success Rate Improvement:** The trained PPO agent achieved a trip success rate of **80.60%** on unseen test data, a dramatic improvement from a baseline model's 5.56%.
 *   **Efficient Relocations:** Reduced average bike relocation distances by **41%** compared to early-stage models, optimizing logistical costs.
@@ -59,7 +86,7 @@ Based on extensive simulations using historical data from Warsaw's BSS:
 ## 🛠 Technology Stack
 
 *   **Frontend:** React, JavaScript, Tailwind CSS, Leaflet.js, Lucide React (icons)
-*   **Backend:** Python, Flask, Stable Baselines3 (PPO), Pandas, NumPy
+*   **Backend:** Python, Flask, Stable Baselines3 (PPO, A2C), Pandas, NumPy
 *   **Simulation:** Custom OpenAI Gym/Gymnasium-compliant environment
 *   **Data:** JSON, CSV
 
@@ -71,14 +98,14 @@ Based on extensive simulations using historical data from Warsaw's BSS:
 
 *   Node.js and npm (for frontend)
 *   Python 3.10 - 3.13 and pip (for backend)
-*   About 3 GB of free memory for training with the default settings
+*   About 4 GB of free memory for training with the default settings
 *   Git
 
 ### Installation
 
 1.  **Clone the repository:**
     ```bash
-    git clone https://github.com/YOUR_USERNAME/iREbikeLANCE.git
+    git clone https://github.com/betanddontcare/iREbikeLANCE.git
     cd iREbikeLANCE
     ```
 
@@ -128,13 +155,75 @@ Based on extensive simulations using historical data from Warsaw's BSS:
 
 1.  **Explore Data:** Use the map and date/time pickers on the main screen to visualize historical station states and weather conditions.
 2.  **Configure Reward Weights:** Navigate to the "Reward Function Configuration" section in the sidebar. Adjust the weights for each component to guide the agent's learning. Reset to research-backed optimal weights if needed.
-3.  **Set Training Parameters:** In the "Training Configuration" section, define parameters like the number of stations, training steps, bikes/users limit, device, and training/testing date ranges.
-4.  **Start Training:** Click the "Start Training with Custom Rewards" button. Each training episode is one day drawn at random from the training period (both dates included).
-5.  **Monitor Progress:** Observe the training progress bar, live console logs, and real-time metrics (timestep, episodes, average reward, loss, elapsed time). Training charts will populate as data becomes available.
-6.  **Analyze Results:** Once training is complete, the "Training Results" section will display key performance indicators like final success rate, average reward, total relocations, and training time. Detailed training charts provide insights into the learning process.
-7.  **Compare Models:** Click "Compare vs Baseline" to evaluate your trained model against a non-learning baseline agent on every day of the testing period, with the stations and reward weights used in the training.
-8.  **Download Model:** If satisfied with the training, download the `*.zip` file containing the trained RL model.
-9.  **API Documentation:** [API Documentation](./API_DOCUMENTATION.md)
+3.  **Choose a Learning Approach:** In the "Learning Approach" section, select a ready-made set or combine the settings yourself (see [Learning approaches](#-learning-approaches)).
+4.  **Set Training Parameters:** In the "Training Configuration" section, define parameters like the number of stations, training steps, bikes/users limit, device, and training/testing date ranges.
+5.  **Start Training:** Click the "Start Training with Custom Rewards" button. Each training episode is one day drawn at random from the training period (both dates included).
+6.  **Monitor Progress:** Observe the training progress bar, live console logs, and real-time metrics (timestep, episodes, average reward, loss, elapsed time). The training charts grow after every evaluation and show the level reached on the same days without any moves, which a useful agent has to beat.
+7.  **Analyze Results:** Once training is complete, the "Training Results" section displays the success rate, average reward and bikes moved on 10 days of the training period, and the training time.
+8.  **Compare Models:** Click "Compare vs Baseline" to test your trained model and the strategies that do not learn on every day of the testing period, with the stations and reward weights used in the training.
+9.  **Compare Experiments:** The "Experiments" section lists all finished trainings with their settings. Test them together on the selected testing period to see which approach or which reward weights work best. The trainings are kept in `backend/data/trained_models`; delete a folder there to remove its training from the list.
+10. **Download Model:** Download a `*.zip` archive with the trained agent and everything needed to use it (see [Using a trained agent](#using-a-trained-agent)).
+11. **API Documentation:** [API Documentation](./API_DOCUMENTATION.md)
+
+---
+
+## 🧭 Learning Approaches
+
+| Setting | Values | Meaning |
+| --- | --- | --- |
+| Stations to choose from | all pairs, candidates | At each step the agent chooses any source, any destination and 0-19 bikes, or one of the largest surpluses, one of the largest shortages and what part of the possible transfer to carry out. |
+| Reward in training | as configured, gain | The reward from the weights, or how much higher it is than on the same day without moves. The best moves are the same in both cases, but the gain does not depend on how busy the day is, so their effect is easier to learn. |
+| Algorithm | PPO, A2C | Both from Stable Baselines3, with their learning rate, discount factor, number of simulations running side by side, steps per update and batch size (PPO). |
+| What the agent sees | weather, demand forecast | Recorded weather of the current hour and the usual change in the number of bikes at each station over the next two hours, calculated from the training period. |
+
+Ready-made sets, defined in `APPROACH_PRESETS` in `backend/config.py`:
+
+*   **Article** (default): the method described in the SoftwareX article. All pairs of stations, configured reward, PPO, discount factor 0.99, 100,000 steps.
+*   **Candidate stations:** 10 sources and 10 destinations, gain reward, PPO, discount factor 0.9, 8 simulations, 500,000 steps. It takes about as long as the default one.
+
+### Comparing approaches from the command line
+
+`benchmark.py` trains the ready-made sets with several random seeds and prints a table like the one in [Results](#-results). Its trainings are also visible in the "Experiments" section. See `python benchmark.py --help` for the stations, periods and steps.
+
+### Using a trained agent
+
+Unpack the downloaded archive in `backend/data/trained_models/my_agent` and run in the `backend` directory:
+
+```python
+from approaches import make_agent_env
+from evaluation import create_test_simulation, load_agent
+
+model, normalizer, setup = load_agent('data/trained_models/my_agent')
+simulation = create_test_simulation(setup, '2023-11-16', '2023-11-16')
+env = make_agent_env(simulation, setup['approach'])
+
+obs, _ = env.reset()
+done = False
+while not done:
+    action, _ = model.predict(normalizer.normalize_obs(obs), deterministic=True)
+    obs, reward, done, _, info = env.step(action)
+    if info['bikes_moved'] > 0:
+        print(info['bikes_moved'], 'bikes from', info['from_station_id'], 'to', info['to_station_id'])
+```
+
+### Adding your own approach
+
+*   Another algorithm for `MultiDiscrete` actions: add it to `ALGORITHMS` and its settings to `create_model` in `backend/approaches.py`.
+*   Another choice of actions, observations or rewards: write a Gymnasium wrapper of `BikeSharingEnv` like `CandidateActions` or `GainReward` in the same file.
+*   A strategy without learning to compare with: add it to `evaluate_reference_strategies` in `backend/evaluation.py`.
+
+---
+
+## 🧪 Tests
+
+```bash
+cd backend
+pip install -r test_requirements.txt
+python -m pytest
+
+cd ../frontend
+npm test
+```
 
 ---
 
@@ -149,4 +238,8 @@ Affiliated with the Faculty of Civil Engineering and Geodesy, Military Universit
 The UI and simulation environment are inspired by the findings and methodologies presented in their research paper "Intelligent Rebalancing: Reinforcement Learning Agent for Optimal Bike-Sharing Distribution Powered by Historical Usage Data".
 [Read the paper on ResearchGate](https://www.researchgate.net/publication/391807731_Intelligent_Rebalancing_Reinforcement_Learning_Agent_for_Optimal_Bike-Sharing_Distribution_Powered_by_Historical_Usage_Data)
 
+### How to cite
 
+> Betkier, I. (2025). iREbikeLANCE: Reinforcement learning agent for optimal bike-sharing distribution powered by historical usage data. *SoftwareX*, 32, 102387. https://doi.org/10.1016/j.softx.2025.102387
+
+The article describes [version 1.0.0](https://github.com/betanddontcare/iREbikeLANCE/releases/tag/v1.0.0). Please give the version you used, because the results depend on it (see the [changelog](./CHANGELOG.md)).
