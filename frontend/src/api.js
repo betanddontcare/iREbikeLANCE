@@ -1,4 +1,5 @@
-export const API_URL = 'http://localhost:5000';
+// Empty when the page comes from the backend itself, as in the Docker image
+export const API_URL = process.env.REACT_APP_API_URL ?? 'http://localhost:5000';
 
 // Reason of a failed request: the backend sends a short error and often a longer message
 const errorFrom = async (response) => {
@@ -22,16 +23,30 @@ export const postJson = async (path, body) => {
   return response.json();
 };
 
-// Save a trained agent (model, normalization statistics, settings and results) on this computer
-export const downloadRun = async (runId) => {
-  const response = await fetch(`${API_URL}/api/model/download?run=${encodeURIComponent(runId)}`);
+export const deleteJson = async (path) => {
+  const response = await fetch(`${API_URL}/api/${path}`, { method: 'DELETE' });
   if (!response.ok) throw new Error(await errorFrom(response));
-  const url = window.URL.createObjectURL(await response.blob());
+  return response.json();
+};
+
+// Save a file made in the browser on this computer
+export const saveFile = (blob, name) => {
+  const url = window.URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
-  link.download = `${runId}.zip`;
+  link.download = name;
   document.body.appendChild(link);
   link.click();
   link.remove();
   window.URL.revokeObjectURL(url);
 };
+
+export const downloadFile = async (path, name) => {
+  const response = await fetch(`${API_URL}/api/${path}`);
+  if (!response.ok) throw new Error(await errorFrom(response));
+  saveFile(await response.blob(), name);
+};
+
+// Save a trained agent (model, normalization statistics, settings and results) on this computer
+export const downloadRun = (runId) =>
+  downloadFile(`model/download?run=${encodeURIComponent(runId)}`, `${runId}.zip`);

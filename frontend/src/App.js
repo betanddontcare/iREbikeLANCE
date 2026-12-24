@@ -45,7 +45,7 @@ const createBikeIcon = (station) => {
 
 // Defined outside the app component: a component created during rendering is a new one every time,
 // so React would rebuild the whole map after each change in the app
-const LeafletWarsawMap = ({ stations, onStationClick }) => {
+const LeafletWarsawMap = ({ stations }) => {
   const mapRef = useRef(null);
   const [leafletMap, setLeafletMap] = useState(null);
   const [markersLayer, setMarkersLayer] = useState(null);
@@ -132,7 +132,6 @@ const LeafletWarsawMap = ({ stations, onStationClick }) => {
         
         window.L.marker([station.lat, station.lng], { icon: createBikeIcon(station) })
             .bindPopup(popupContent, { maxWidth: 300 })
-            .on('click', () => onStationClick(station))
             .addTo(markersLayer);
         validCoords.push([station.lat, station.lng]);
     });
@@ -142,21 +141,17 @@ const LeafletWarsawMap = ({ stations, onStationClick }) => {
         leafletMap.fitBounds(validCoords, { padding: [40, 40], maxZoom: 15 });
         hasFittedBounds.current = true;
     }
-  }, [leafletMap, markersLayer, stations, onStationClick]);
+  }, [leafletMap, markersLayer, stations]);
 
   return <div ref={mapRef} className="w-full h-[500px] md:h-[600px] rounded-lg shadow-lg border border-gray-200 relative" style={{ zIndex: 1, position: 'relative' }}/>
 };
 
 const BikeRebalancingApp = () => {
   // State management
-  const [selectedStation, setSelectedStation] = useState(null);
   const [stations, setStations] = useState([]);
-  const [weatherData, setWeatherData] = useState([]);
   const [selectedDateTime, setSelectedDateTime] = useState('');
   const [selectedDate, setSelectedDate] = useState('2023-11-16');
   const [selectedTime, setSelectedTime] = useState('09:00');
-  const [availableSnapshots, setAvailableSnapshots] = useState([]);
-  const [snapshotResponseInfo, setSnapshotResponseInfo] = useState(null);
   const [timestampInfo, setTimestampInfo] = useState(null);
   
   const [trainingDateRange, setTrainingDateRange] = useState({ 
@@ -221,34 +216,6 @@ const BikeRebalancingApp = () => {
   // Training log lines received from the backend and how many of them were removed with "Clear"
   const receivedLogCount = useRef(0);
   const clearedLogCount = useRef(0);
-
-  // FIXED: Navigate snapshot properly updates map
-  const navigateSnapshot = (direction) => {
-    if (!availableSnapshots.length) return;
-    
-    const currentIndex = availableSnapshots.findIndex(
-      snapshot => snapshot.timestamp === selectedDateTime
-    );
-    
-    let newIndex;
-    if (direction === 'next') {
-      newIndex = currentIndex < availableSnapshots.length - 1 ? currentIndex + 1 : 0;
-    } else {
-      newIndex = currentIndex > 0 ? currentIndex - 1 : availableSnapshots.length - 1;
-    }
-    
-    const newTimestamp = availableSnapshots[newIndex].timestamp;
-    const [datePart, timePart] = newTimestamp.split(' ');
-    const [hours, minutes] = timePart.split(':');
-    
-    // Update all state components synchronously
-    setSelectedDate(datePart);
-    setSelectedTime(`${hours}:${minutes}`);
-    setSelectedDateTime(newTimestamp);
-    setTrainingConfig(prevConfig => ({...prevConfig, selectedSnapshotTimestamp: newTimestamp}));
-    
-    console.log(`Navigation: ${direction} -> ${newTimestamp}`);
-  };
 
   // Backend status check
   useEffect(() => {
@@ -331,7 +298,6 @@ const BikeRebalancingApp = () => {
         if (response.ok && isMounted) {
           const timestampsData = await response.json();
           const formattedSnapshots = timestampsData.map(item => ({ timestamp: item.timestamp }));
-          setAvailableSnapshots(formattedSnapshots);
           if (formattedSnapshots.length > 0 && !selectedDateTime) {
             // Default to test period if available
             const testPeriodTimestamp = formattedSnapshots.find(ts => ts.timestamp.startsWith('2023-11-16'));
@@ -357,6 +323,8 @@ const BikeRebalancingApp = () => {
     };
     fetchAvailableTimestamps();
     return () => { isMounted = false; };
+    // The selected moment only decides whether the default one is needed, so its changes do not matter here
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [backendLoading, dataInfo.static_data_loaded]);
 
   // Fetch weather data for specific timestamp
@@ -390,7 +358,6 @@ const BikeRebalancingApp = () => {
       if (!selectedDateTime || backendLoading || !dataInfo.static_data_loaded || !isMounted) {
         if (!selectedDateTime || !dataInfo.static_data_loaded) {
             setStations([]); 
-            setSnapshotResponseInfo(null);
             setTimestampInfo(null);
         }
         return;
@@ -405,12 +372,6 @@ const BikeRebalancingApp = () => {
           
           if (data.stations) { 
             setStations(data.stations);
-            setSnapshotResponseInfo({ 
-              requested_timestamp: data.requested_timestamp, 
-              loaded_timestamp: data.loaded_timestamp, 
-              message: data.message 
-            });
-            
             setTimestampInfo({
               requested: data.requested_timestamp,
               loaded: data.loaded_timestamp,
@@ -420,21 +381,18 @@ const BikeRebalancingApp = () => {
             
           } else {
             setStations(Array.isArray(data) ? data : []); 
-            setSnapshotResponseInfo(data.message ? { message: data.message } : null);
           }
         } else if (isMounted) { 
             console.error("Failed to fetch stations for snapshot", stationsResponse.status);
             const errorData = await stationsResponse.json().catch(() => ({}));
             console.error("Error details:", errorData);
             setStations([]); 
-            setSnapshotResponseInfo({ message: errorData.error || `Server error: ${stationsResponse.status}` }); 
             setTimestampInfo(null);
         }
       } catch (error) { 
         if (isMounted) { 
           console.error('❌ Error fetching stations for datetime:', error); 
           setStations([]); 
-          setSnapshotResponseInfo({ message: `Connection error: ${error.message}` }); 
           setTimestampInfo(null);
         } 
       }
@@ -1174,7 +1132,7 @@ const BikeRebalancingApp = () => {
 
   return (
     <div className="min-h-screen bg-gray-100 text-gray-800">
-      <header className="bg-white shadow-md sticky top-0 z-50 relative">
+      <header className="bg-white shadow-md relative">
         <div className="max-w-screen-xl mx-auto px-4 sm:px-6 lg:px-8 py-4">
           <div className="flex items-center justify-between">
             <div className="flex items-center space-x-3">
@@ -1228,7 +1186,7 @@ const BikeRebalancingApp = () => {
                   {selectedDateTime && ` | ${new Date(selectedDateTime).toLocaleString()}`}
                 </div>
               </div>
-              <LeafletWarsawMap stations={stations} onStationClick={setSelectedStation} />
+              <LeafletWarsawMap stations={stations} />
             </div>
             
             {renderHistoricSnapshotsPanel()}
