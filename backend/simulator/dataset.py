@@ -40,6 +40,13 @@ class Dataset:
     holidays: tuple = ()                # local dates that are not working days
     notes: dict = field(default_factory=dict)     # how the data were prepared
 
+    def __post_init__(self):
+        # Trips are always sorted by time
+        if np.any(np.diff(self.trip_start) < 0):
+            order = np.lexsort((self.trip_end, self.trip_start))
+            for name in ('trip_from', 'trip_to', 'trip_start', 'trip_end', 'trip_relocated'):
+                setattr(self, name, getattr(self, name)[order])
+
     @property
     def n_stations(self):
         return len(self.station_ids)
@@ -111,11 +118,11 @@ class Dataset:
         bikes = np.maximum(bikes, 0)
 
         # Bikes that left between the reading and this minute
-        left = (self.trip_start >= self.reading_minutes[last]) & (self.trip_start < minute)
+        left = slice(*np.searchsorted(self.trip_start, [self.reading_minutes[last], minute]))
         np.subtract.at(bikes, self.trip_from[left], 1)
         minutes, stations, changes = self.other_changes
-        left = (minutes >= self.reading_minutes[last]) & (minutes < minute) & (changes < 0)
-        np.add.at(bikes, stations[left], changes[left])
+        left = slice(*np.searchsorted(minutes, [self.reading_minutes[last], minute]))
+        np.add.at(bikes, stations[left], np.minimum(changes[left], 0))
         return np.maximum(bikes, 0)
 
     @cached_property
@@ -134,7 +141,6 @@ class Dataset:
 
     def save(self, path):
         """Write everything to one compressed file."""
-        order = np.lexsort((self.trip_end, self.trip_start))
         info = {
             'name': self.name, 'timezone': self.timezone, 'start': str(self.start),
             'holidays': [str(date) for date in self.holidays], 'notes': self.notes,
@@ -149,10 +155,10 @@ class Dataset:
             # Differences between neighbouring values compress several times better than the values
             reading_steps=np.diff(self.reading_minutes, prepend=0).astype(np.int32),
             reading_changes=readings.T.astype(np.int16),
-            trip_from=self.trip_from[order].astype(np.uint16), trip_to=self.trip_to[order].astype(np.uint16),
-            trip_steps=np.diff(self.trip_start[order], prepend=0).astype(np.int32),
-            trip_minutes=(self.trip_end - self.trip_start)[order].astype(np.int32),
-            trip_relocated=np.packbits(self.trip_relocated[order]),
+            trip_from=self.trip_from.astype(np.uint16), trip_to=self.trip_to.astype(np.uint16),
+            trip_steps=np.diff(self.trip_start, prepend=0).astype(np.int32),
+            trip_minutes=(self.trip_end - self.trip_start).astype(np.int32),
+            trip_relocated=np.packbits(self.trip_relocated),
             **{f'weather_{name}': values for name, values in self.weather.items()},
             **{f'feature_{name}': values for name, values in self.features.items()}
         )

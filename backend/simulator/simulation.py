@@ -37,6 +37,8 @@ class Fleet:
     max_km: float = np.inf              # a day, for each truck
     max_hours: float = np.inf
     depot: tuple = None                 # (lat, lon); None: trucks start and finish at stations
+    hour_cost: float = 70.0             # driver and truck, PLN
+    km_cost: float = 1.2
 
 
 NO_FLEET = Fleet(trucks=0)
@@ -145,13 +147,13 @@ class Simulation:
         """Everything recorded that does not depend on users: relocations and changes without a trip."""
         data, start, end = self.dataset, self.start, self.start + self.minutes
         # Bikes on the road at the start arrive when they did
-        on_road = (data.trip_start < start) & (data.trip_end > start)
+        first, last = np.searchsorted(data.trip_start, [start, end])
+        on_road = np.nonzero(data.trip_end[:first] > start)[0]
         moves = [np.column_stack([
-            np.full(on_road.sum(), -1), data.trip_end[on_road] - start, np.full(on_road.sum(), -1),
-            data.trip_to[on_road]
+            np.full(len(on_road), -1), data.trip_end[on_road] - start, np.full(len(on_road), -1), data.trip_to[on_road]
         ])]
         if operator:
-            repeated = data.trip_relocated & (data.trip_start >= start) & (data.trip_start < end)
+            repeated = first + np.nonzero(data.trip_relocated[first:last])[0]
             moves.append(np.column_stack([
                 data.trip_start[repeated] - start, data.trip_end[repeated] - start, data.trip_from[repeated],
                 data.trip_to[repeated]
@@ -159,9 +161,9 @@ class Simulation:
         moves, bikes = np.unique(np.vstack(moves).astype(np.int64), axis=0, return_counts=True)
         moves = np.column_stack([moves, bikes]).astype(np.int64)
 
-        minutes, stations, changes = data.other_changes
-        back = (minutes > start) & (minutes < end) & (changes > 0)
-        away = (minutes >= start) & (minutes < end) & (changes < 0)
+        period = slice(*np.searchsorted(data.other_changes[0], [start, end]))
+        minutes, stations, changes = (values[period] for values in data.other_changes)
+        back, away = (minutes > start) & (changes > 0), changes < 0
         return engine.Background(
             back=np.column_stack([minutes[back] - start, stations[back], changes[back]]),
             away=np.column_stack([minutes[away] - start, stations[away], -changes[away]]),

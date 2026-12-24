@@ -40,7 +40,8 @@ def recorded_demand(dataset, start, end):
 
     Each of them found a working bike, so one bike at the station is enough to repeat it.
     """
-    chosen = (dataset.trip_start >= start) & (dataset.trip_start < end) & ~dataset.trip_relocated
+    chosen = np.arange(*np.searchsorted(dataset.trip_start, [start, end]))
+    chosen = chosen[~dataset.trip_relocated[chosen]]
     return Demand(
         origin=dataset.trip_from[chosen], destination=dataset.trip_to[chosen],
         start=dataset.trip_start[chosen] - start, duration=(dataset.trip_end - dataset.trip_start)[chosen],
@@ -190,7 +191,7 @@ class DemandModel:
     """Demand for bikes at each station and hour, estimated from the records.
 
     rate[cell, station]     people per hour who want a bike there (cell: 0-23 working day, 24-47 free day)
-    returns[cell, station]  bikes that users bring there per hour
+    recorded_rate, returns  recorded rentals and returns per hour, in the same form
     usable[bikes]           chance that a person can rent when there are 0, 1, 2... bikes; the last bikes at
                             a station are often broken, so it is far below 1 for a single bike
     intensity[hour]         how busy the whole city was in each recorded hour (1: as usual)
@@ -231,8 +232,10 @@ class DemandModel:
 
         self.rate, self.usable = rate, usable
         self.open_hours = open_hours  # [hour, station], weighted by the chance to rent
-        hours_in_cell = np.stack([intensity[hours].sum() for hours in by_cell])
-        self.returns = np.stack([history.returns[hours].sum(axis=0) for hours in by_cell]) / hours_in_cell[:, None]
+        # Without any correction for empty stations: rentals and returns per hour as recorded
+        hours_in_cell = np.stack([intensity[hours].sum() for hours in by_cell])[:, None]
+        self.recorded_rate = rentals_in_cell / hours_in_cell
+        self.returns = np.stack([history.returns[hours].sum(axis=0) for hours in by_cell]) / hours_in_cell
 
         self.weather_effect = None
         if dataset.weather:
