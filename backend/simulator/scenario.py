@@ -13,12 +13,15 @@ import numpy as np
 
 from simulator.dataset import distances_km
 from simulator.demand import Demand, DemandModel, recorded_demand
+from simulator.own import explain, list_own, load_own
 from simulator.planning import Goals
+from simulator.settings import build
 from simulator.simulation import NO_FLEET, Fleet, Simulation, Walking
 from simulator.strategies import Planner, RandomMoves, SimpleRule
 
 STRATEGIES = ('none', 'operator', 'random', 'rule', 'planner', 'agent')
 LONGEST_DAYS = 200
+FARTHEST_KM = 10    # from a new station to the nearest existing one
 
 
 @dataclass(frozen=True)
@@ -68,15 +71,18 @@ class Scenario:
     bikes_scale: float = 1.0                # number of bikes in the system
     rack_limit: float = None                # see simulation.Simulation
     walking: Walking = Walking()
-    strategy: str = 'planner'
+    strategy: str = 'planner'               # one of STRATEGIES or the name of a file in own_strategies
+    agent: str = None                       # name of the trained agent for the strategy 'agent'
     fleet: Fleet = Fleet(trucks=5)
-    goals: Goals = Goals()
+    goals: Goals = Goals()                  # for the planner and own strategies
 
     def __post_init__(self):
         if self.demand not in ('generated', 'recorded'):
             raise ValueError("demand must be 'generated' or 'recorded'")
-        if self.strategy not in STRATEGIES:
-            raise ValueError(f"strategy must be one of: {', '.join(STRATEGIES)}")
+        if self.strategy not in STRATEGIES and self.strategy not in (own := list_own()):
+            raise ValueError(f"strategy must be one of: {', '.join((*STRATEGIES, *own))}")
+        if self.strategy == 'agent' and not self.agent:
+            raise ValueError("The strategy 'agent' needs the name of a trained agent")
         if not 1 <= self.days <= LONGEST_DAYS:
             raise ValueError(f"days must be from 1 to {LONGEST_DAYS}")
         if not 0 <= self.demand_scale <= 10 or not 0.1 <= self.bikes_scale <= 10:
@@ -96,18 +102,6 @@ class Scenario:
         parts = {'weather': Weather, 'walking': Walking, 'fleet': Fleet, 'goals': Goals}
         lists = {'added': NewStation, 'events': Event}
 
-        def build(kind, data, place):
-            if not isinstance(data, dict):
-                raise ValueError(f"{place} must be an object with settings")
-            unknown = set(data) - {item.name for item in fields(kind)}
-            if unknown:
-                raise ValueError(f"Unknown settings in {place}: {', '.join(sorted(unknown))}")
-            data = {name: tuple(value) if isinstance(value, list) else value for name, value in data.items()}
-            try:
-                return kind(**data)
-            except TypeError as error:
-                raise ValueError(f"Wrong settings in {place}: {error}") from None
-
         values = dict(values) if isinstance(values, dict) else values
         for name, kind in parts.items():
             if isinstance(values, dict) and values.get(name) is not None:
@@ -124,6 +118,55 @@ class Scenario:
             if np.isinf(data['fleet'][name]):
                 del data['fleet'][name]
         return json.loads(json.dumps(data))
+
+
+def period_of(dataset, scenario):
+    """First minute and number of minutes of the scenario. ValueError when there are no data for them."""
+    start, minutes = dataset.minute(scenario.start), scenario.days * 1440
+    if start < dataset.reading_minutes[0] or start + minutes > dataset.end:
+        first, last = dataset.local_time([dataset.reading_minutes[0], dataset.end]).strftime('%Y-%m-%d')
+        raise ValueError(f"The data cover {first} - {last}")
+    return start, minutes
+
+
+def station_number(dataset, name):
+    """Number of the station with the given name or identifier."""
+    for values in (dataset.station_names, dataset.station_ids.astype(str)):
+        found = np.nonzero(values == str(name))[0]
+        if len(found):
+            return int(found[0])
+    raise ValueError(f"There is no station '{name}'")
+
+
+def check(dataset, scenario):
+    """Explain, as ValueError, why the scenario cannot be simulated with these data. Quick."""
+    start, minutes = period_of(dataset, scenario)
+    if len({station_number(dataset, name) for name in scenario.closed}) >= dataset.n_stations:
+        raise ValueError("At least one station must stay open")
+    for station in scenario.added:
+        away = distances_km(np.append(dataset.lat, station.lat), np.append(dataset.lon, station.lon))[-1, :-1].min()
+        if not away < FARTHEST_KM:
+            raise ValueError(f"'{station.name}' would be {away:.0f} km from the nearest station; "
+                             f"the demand can be estimated only up to {FARTHEST_KM} km")
+        if not 0 <= station.bikes <= 1000 or not 0 <= station.racks <= 1000 or not 0 <= station.demand <= 100:
+            raise ValueError("A new station has 0-1000 bikes and racks and the demand of 0-100 usual ones")
+    for event in scenario.events:
+        station_number(dataset, event.station)
+        first, last = dataset.minute(event.start), dataset.minute(event.end)
+        if not start <= first <= last <= start + minutes:
+            raise ValueError(f"The event at '{event.station}' must start and end in the simulated days")
+        if not 0 <= event.visitors <= 100_000:
+            raise ValueError("An event has 0-100,000 visitors")
+    if scenario.weather:
+        if not dataset.weather:
+            raise ValueError("These data have no weather")
+        if scenario.weather.like:
+            hour = dataset.minute(scenario.weather.like) // 60
+            if hour < 0 or hour + 24 > len(dataset.weather['temperature']):
+                raise ValueError(f"There is no weather for {scenario.weather.like}")
+    if scenario.strategy == 'agent':
+        from simulator.agents import check_trained
+        check_trained(scenario.agent)
 
 
 class ChangedModel:
@@ -143,24 +186,13 @@ class World:
 
     def __init__(self, dataset, model, scenario):
         self.scenario, self.original, self.model = scenario, dataset, model
-        self.start = dataset.minute(scenario.start)
-        self.minutes = scenario.days * 1440
-        if self.start < dataset.reading_minutes[0] or self.start + self.minutes > dataset.end:
-            first, last = dataset.local_time([dataset.reading_minutes[0], dataset.end]).strftime('%Y-%m-%d')
-            raise ValueError(f"The data cover {first} - {last}")
+        check(dataset, scenario)
+        self.start, self.minutes = period_of(dataset, scenario)
         self.hours = np.arange(self.start // 60, (self.start + self.minutes - 1) // 60 + 1)
-        self.closed = np.array([self.station(name) for name in scenario.closed], dtype=np.int64)
+        self.closed = np.array([station_number(dataset, name) for name in scenario.closed], dtype=np.int64)
         self.dataset = self._change_dataset()
         self._change_demand()
         self.bikes = self._initial_bikes()
-
-    def station(self, name):
-        """Number of the station with the given name or identifier."""
-        for values in (self.original.station_names, self.original.station_ids.astype(str)):
-            found = np.nonzero(values == str(name))[0]
-            if len(found):
-                return int(found[0])
-        raise ValueError(f"There is no station '{name}'")
 
     def _change_dataset(self):
         data, added = self.original, self.scenario.added
@@ -189,13 +221,9 @@ class World:
     def _weather(self):
         data, change = self.original, self.scenario.weather
         weather = {name: values.copy() for name, values in data.weather.items()}
-        if not weather:
-            raise ValueError("These data have no weather")
         if change.like:
             hour_of_day = (self.hours - self.hours[0]) % 24
             source = data.minute(change.like) // 60 + hour_of_day
-            if source.min() < 0 or source.max() >= len(weather['temperature']):
-                raise ValueError(f"There is no weather for {change.like}")
             for values in weather.values():
                 values[self.hours] = values[source]
         weather['temperature'][self.hours] += change.temperature
@@ -289,7 +317,7 @@ class World:
 
     def _visitors(self, event, draw):
         """People who ride to an event and back. Their other stations come from recorded trips."""
-        data, station = self.original, self.station(event.station)
+        data, station = self.original, station_number(self.original, event.station)
         start, end = data.minute(event.start) - self.start, data.minute(event.end) - self.start
         rows = []
         for column, moments in (
@@ -322,9 +350,11 @@ class World:
                 records[:, column] = self.instead[records[:, column]]
         return simulation
 
-    def strategy(self, seed, agents=None):
-        """The strategy of the scenario. `agents` loads the trained agent for a model."""
+    def strategy(self, seed):
+        """The strategy of the scenario."""
         scenario = self.scenario
+        if scenario.strategy in ('none', 'operator'):
+            return None
         if scenario.strategy == 'random':
             return RandomMoves(seed)
         if scenario.strategy == 'rule':
@@ -332,13 +362,18 @@ class World:
         if scenario.strategy == 'planner':
             return Planner(self.changed_model, scenario.goals)
         if scenario.strategy == 'agent':
-            if agents is None:
-                raise ValueError("There is no trained agent to use")
-            return agents(self.changed_model, scenario.goals)
-        return None
+            from simulator.agents import load  # only when needed, because it takes a few seconds
+            return load(scenario.agent, self.changed_model)  # with the goals from its training
+        return load_own(scenario.strategy, self.changed_model, scenario.goals, seed)
 
-    def run(self, seed=0, agents=None):
-        return self.simulation(seed).run(self.strategy(seed, agents))
+    def run(self, seed=0):
+        strategy = self.strategy(seed)
+        try:
+            return self.simulation(seed).run(strategy)
+        except Exception as error:
+            if self.scenario.strategy in STRATEGIES:
+                raise
+            raise ValueError(explain(self.scenario.strategy, error)) from error
 
 
 # Quantiles of Student's t distribution for 95% confidence intervals, by the number of runs minus one
@@ -371,8 +406,8 @@ class Laboratory:
     two scenarios meet the same people and even small differences between them can be measured.
     """
 
-    def __init__(self, dataset, agents=None, workers=None):
-        self.dataset, self.agents = dataset, agents
+    def __init__(self, dataset, workers=None):
+        self.dataset = dataset
         self.workers = workers or max(1, min(4, (os.cpu_count() or 2)))
         self._models = {}
         self._lock = threading.Lock()
@@ -403,20 +438,27 @@ class Laboratory:
                 for world in worlds]
         done, total = 0, sum(runs)
         with ThreadPoolExecutor(self.workers) as pool:
-            jobs = [[pool.submit(world.run, seed, self.agents) for seed in range(number)]
+            jobs = [[pool.submit(_simulate, world, seed) for seed in range(number)]
                     for world, number in zip(worlds, runs)]
             answers = []
             for world, group in zip(worlds, jobs):
-                results = []
+                finished = []
                 for job in group:
-                    results.append(job.result())
+                    finished.append(job.result())
                     done += 1
                     if progress is not None and progress(done, total) is False:
                         for waiting in sum(jobs, []):
                             waiting.cancel()
                         raise InterruptedError("The simulations were stopped")
-                answers.append(Answer(world, results))
+                answers.append(Answer(world, finished))
         return answers
+
+    def records_for(self, scenarios):
+        """What really happened in the days of the scenarios, or None when there is nothing to compare."""
+        periods = {(scenario.start, scenario.days, scenario.demand) for scenario in scenarios}
+        if len(periods) > 1 or scenarios[0].demand == 'recorded':
+            return None
+        return self.records(scenarios[0].start, scenarios[0].days)
 
     def records(self, start, days):
         """What really happened in these days: rentals, relocations and the estimated share of people served."""
@@ -428,22 +470,38 @@ class Laboratory:
         readings = slice(*np.searchsorted(self.dataset.reading_minutes, [first, first + days * 1440]))
         bikes = self.dataset.reading_bikes[readings]
         return {
-            'served_share': float(rented.sum() / wanted.sum()), 'rentals_a_day': float((~self.dataset.trip_relocated[trips]).sum() / days),
+            'served_share': float(rented.sum() / wanted.sum()),
+            'rentals_a_day': float((~self.dataset.trip_relocated[trips]).sum() / days),
             'relocated_a_day': float(moved / days), 'empty_share': float((bikes == 0).sum() / (bikes >= 0).sum())
         }
 
 
-class Answer:
-    """Results of one scenario: several runs and what follows from all of them."""
+def _simulate(world, seed):
+    """One simulation: its summary, what happened at stations and, for the first one only, the whole result."""
+    result, days = world.run(seed), world.scenario.days
+    summary = result.summary()
+    summary['served_a_day'] = float(result.served.sum() / days)
+    summary['cost_a_day'] = costs_a_day(world.scenario, summary)
+    origin, n_stations = result.simulation.demand.origin, world.dataset.n_stations
+    stations = {
+        'requests_a_day': np.bincount(origin, minlength=n_stations) / days,
+        'served_a_day': np.bincount(origin, result.served, minlength=n_stations) / days,
+        'empty_share': (result.log == 0).mean(axis=0), 'mean_bikes': result.log.mean(axis=0)
+    }
+    return summary, stations, result.shrink() if seed == 0 else None
 
-    def __init__(self, world, results):
-        self.world, self.scenario, self.results = world, world.scenario, results
-        self.summaries = []
-        for result in results:
-            summary = result.summary()
-            summary['served_a_day'] = float(result.served.sum() / self.scenario.days)
-            summary['cost_a_day'] = costs_a_day(self.scenario, summary)
-            self.summaries.append(summary)
+
+class Answer:
+    """Results of one scenario: several simulations and what follows from all of them.
+
+    summaries: main results of every simulation; first: the whole result of the first one
+    """
+
+    def __init__(self, world, runs):
+        self.world, self.scenario = world, world.scenario
+        self.summaries = [summary for summary, _, _ in runs]
+        self._stations = {name: np.mean([stations[name] for _, stations, _ in runs], axis=0) for name in runs[0][1]}
+        self.first = runs[0][2]
 
     def table(self):
         """Mean and margin of every result: {name: (mean, margin)}."""
@@ -461,32 +519,21 @@ class Answer:
         return difference
 
     def stations(self):
-        """Requests, served requests and time without bikes at each station, on average in all runs."""
-        dataset = self.world.dataset
-        requests, served, empty, bikes = (np.zeros(dataset.n_stations) for _ in range(4))
-        for result in self.results:
-            demand = result.simulation.demand
-            requests += np.bincount(demand.origin, minlength=dataset.n_stations)
-            served += np.bincount(demand.origin, result.served, minlength=dataset.n_stations)
-            empty += (result.log == 0).mean(axis=0)
-            bikes += result.log.mean(axis=0)
-        runs = len(self.results)
-        days = runs * self.scenario.days
-        return {
-            'requests_a_day': requests / days, 'served_a_day': served / days, 'empty_share': empty / runs,
-            'mean_bikes': bikes / runs
-        }
+        """Requests, served requests and time without bikes at each station, on average in all simulations."""
+        return self._stations
 
     def by_hour(self):
-        """Share of people served and mean number of empty stations in every hour of the period, for the first run."""
-        result = self.results[0]
+        """Requests, served requests and mean number of empty stations in every hour of the first simulation."""
+        result = self.first
         hours = self.scenario.days * 24
         hour = result.simulation.demand.start // 60
         requests = np.bincount(hour, minlength=hours)
         served = np.bincount(hour, result.served, minlength=hours)
         log_hour = result.log_minutes // 60
-        empty = np.bincount(log_hour, (result.log == 0).sum(axis=1), minlength=hours) / np.bincount(log_hour, minlength=hours)
-        return {'requests': requests, 'served': served, 'empty_stations': empty}
+        empty = np.bincount(log_hour, (result.log == 0).sum(axis=1), minlength=hours)
+        return {
+            'requests': requests, 'served': served, 'empty_stations': empty / np.bincount(log_hour, minlength=hours)
+        }
 
 
 def sweep(laboratory, scenario, name, values, repeats=3, progress=None):

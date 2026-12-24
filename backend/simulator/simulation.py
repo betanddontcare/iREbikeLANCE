@@ -2,7 +2,7 @@
 Simulation of a bike-sharing system in a chosen period: users, the recorded operator and a fleet of trucks.
 """
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, replace
 
 import numpy as np
 
@@ -57,7 +57,7 @@ class Result:
     truck_log: np.ndarray      # one row per stop, columns as in engine.TRUCK_LOG_COLUMNS
     relocated: int             # bikes moved by the recorded operator
     other_lost: int            # other recorded changes that were not possible, for lack of bikes
-    decisions: list = field(default_factory=list)
+    relocations: np.ndarray = None  # of the recorded operator: start, end, from, to, bikes; only after shrink()
 
     @property
     def served(self):
@@ -66,6 +66,20 @@ class Result:
     @property
     def lost(self):
         return ~self.served
+
+    def shrink(self):
+        """Free the memory that only the engine needed. The simulation cannot go on, but its results stay."""
+        simulation, demand = self.simulation, self.simulation.demand
+        self.rented_at, self.truck_log = self.rented_at.astype(np.int16), self.truck_log.astype(np.float32)
+        self.redirected, self.log = np.minimum(self.redirected, 100).astype(np.int8), self.log.copy()
+        self.relocations = np.column_stack([simulation.background.moves[:, :4], simulation.state.loaded])
+        self.relocations = self.relocations[(self.relocations[:, 2] >= 0) & (self.relocations[:, 4] > 0)]
+        simulation.demand = replace(
+            demand, origin=demand.origin.astype(np.int16), destination=demand.destination.astype(np.int16),
+            start=demand.start.astype(np.int32), duration=demand.duration.astype(np.int32)
+        )
+        simulation.requests = simulation.state = simulation.background = simulation.world = None
+        return self
 
     def summary(self):
         """Main results as plain numbers."""
@@ -230,6 +244,8 @@ class Simulation:
         if not 0 < len(stops) <= engine.MAX_STOPS:
             raise ValueError(f"A truck needs from 1 to {engine.MAX_STOPS} stops")
         for number, (station, bikes) in enumerate(stops):
+            if not 0 <= station < self.dataset.n_stations:
+                raise ValueError(f"There is no station number {station}")
             self.trucks.stops[truck, number] = station
             self.trucks.stop_bikes[truck, number] = bikes
         self.trucks.n_stops[truck] = len(stops)

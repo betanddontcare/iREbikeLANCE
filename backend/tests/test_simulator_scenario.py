@@ -163,7 +163,7 @@ class TestAnswers:
 
     def test_recorded_trips_need_one_run(self, laboratory):
         answer = laboratory.run(replace(BASE, demand='recorded', strategy='operator'), 5)
-        assert len(answer.results) == 1
+        assert len(answer.summaries) == 1
         assert answer.table()['served_share'] == (1.0, None)
 
     def test_sweep_and_stopping(self, laboratory):
