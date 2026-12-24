@@ -108,7 +108,13 @@ def write_small_dataset(directory):
     for name, content in files.items():
         (directory / name).write_text(json.dumps(content), encoding='utf-8')
     
-    return {name.split('.')[0]: str(directory / name) for name in files}
+    # The temperature is the hour of the day, plus 100 on the last day
+    (directory / 'weather.csv').write_text(''.join(
+        f'{day} {hour:02d}:00,52.2,21.0,{hour + 100 * (day == days[-1])},Cloudy,0.5,12.0\n'
+        for day in days for hour in range(24)
+    ), encoding='utf-8')
+    
+    return {name.split('.')[0]: str(directory / name) for name in [*files, 'weather.csv']}
 
 @pytest.fixture
 def small_dataset(tmp_path):

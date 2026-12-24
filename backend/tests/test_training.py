@@ -1,6 +1,7 @@
 """Test training, evaluation and model comparison."""
 
 import os
+import pickle
 from queue import Queue
 
 import numpy as np
@@ -30,6 +31,7 @@ def trained(tmp_path_factory):
         json_bike_counts_path=dataset['stations'],
         station_info_json=dataset['output_1'],
         station_attributes_path=dataset['attributes'],
+        weather_csv_path=dataset['weather'],
         output_dir=str(output_dir),
         n_stations=3,
         start_date='2023-05-15',
@@ -78,6 +80,22 @@ class TestTrainingRun:
         results = compare_models_baseline_vs_user(model_path, env)
         assert results['user']['episodes'] == results['baseline']['episodes'] == 1
         assert compare_models_baseline_vs_user(model_path, env) == results
+        
+        # The weather is that of the tested day, the demand is the one known from the training
+        assert env.weather_features[36].tolist() == [109, 3, 0.5, 12]
+        assert env.expected_flow[('weekday', 8)].tolist() == [-1, 0, 1]
+    
+    def test_agent_learns_from_weather_and_demand(self, trained):
+        """In the training both change with time; a constant feature has no variance."""
+        output_dir, _, _ = trained
+        with open(os.path.join(output_dir, 'vec_normalize.pkl'), 'rb') as f:
+            variance = pickle.load(f).obs_rms.var
+        
+        n = 3  # stations: 200, 800 and 900
+        temperature, forecast = 2 * n + 1, 2 * n + 1 + 4 + 3 + 10 * n
+        assert variance[temperature] > 1
+        # Station 800 sends out as many bikes as it receives, so its forecast is always zero
+        assert (variance[forecast:forecast + n] > 0.01).tolist() == [True, False, True]
 
 class TestRunEpisodes:
     """Test how episodes are summed up."""

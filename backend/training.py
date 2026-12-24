@@ -20,7 +20,8 @@ from environment import BikeSharingEnv
 from data_processing import (
     load_station_ids_from_bikes_file,
     build_station_capacity_mapping,
-    load_and_process_data_with_date_range
+    load_and_process_data_with_date_range,
+    load_weather_data
 )
 from utils import build_distance_matrix
 
@@ -183,7 +184,7 @@ def train_with_distance_awareness_with_debug(
                 station_capacity_map=station_capacity_map,
                 station_attributes=None,
                 station_attributes_path=station_attributes_path,
-                weather_data=None,
+                weather_data=load_weather_data(weather_csv_path) if weather_csv_path else None,
                 time_step_minutes=15,
                 top_n_stations=n_stations,
                 debug_mode=True,

@@ -145,21 +145,22 @@ def normalize_station_attributes(station_attributes):
     return normalized_attributes
 
 def calculate_hourly_patterns(df_trips, station_uids):
-    """Count departures (outflow) and arrivals (inflow) per station, day type and hour."""
+    """Average departures (outflow) and arrivals (inflow) per day, for each station, day type and hour."""
     hour = df_trips['timestamp'].dt.hour.rename('hour')
     day_type = pd.Series(
         np.where(df_trips['timestamp'].dt.weekday < 5, 'weekday', 'weekend'), index=df_trips.index, name='day_type'
     )
     outflows = df_trips.groupby(['from_station', day_type, hour]).size().to_dict()
     inflows = df_trips.groupby(['to_station', day_type, hour]).size().to_dict()
+    days = df_trips['timestamp'].dt.normalize().groupby(day_type).nunique()
     
     patterns = {}
     for station_id in station_uids:
         patterns[station_id] = {'weekday': {}, 'weekend': {}}
         for kind, hourly_data in patterns[station_id].items():
             for h in range(24):
-                outflow = outflows.get((station_id, kind, h), 0)
-                inflow = inflows.get((station_id, kind, h), 0)
+                outflow = outflows.get((station_id, kind, h), 0) / days.get(kind, 1)
+                inflow = inflows.get((station_id, kind, h), 0) / days.get(kind, 1)
                 hourly_data[h] = {
                     'outflow': outflow,
                     'inflow': inflow,
@@ -182,12 +183,16 @@ def load_and_process_data_with_date_range(
     end_date=None,
     max_bikes_users=None,
     status_queue=None,
-    station_uids=None
+    station_uids=None,
+    history_period=None
 ):
     """Load and process data for bike sharing environment with specific date range.
     
     Both start_date and end_date belong to the range. The simulation uses the top_n_stations busiest
     stations, or exactly station_uids when given (to test a model on the stations it was trained on).
+    The usual demand of the stations is taken from history_period (start and end date), by default from
+    the simulated range. To test a model, give the period it was trained on: the demand of the tested days
+    is not known in advance.
     """
     if not os.path.exists(json_trips_path):
         raise FileNotFoundError(f"Trip file does not exist: {json_trips_path}")
@@ -320,6 +325,14 @@ def load_and_process_data_with_date_range(
         end_ts = max(data_end, snapshots[-1][0]).floor(time_step) + time_step
         logger.info(f"Using full date range: {start_ts} to {end_ts}")
 
+    df_history = None
+    if history_period:
+        history_start, history_end = pd.to_datetime(history_period[0]), pd.to_datetime(history_period[1])
+        df_history = df_trips[
+            (df_trips['timestamp'] >= history_start) &
+            (df_trips['timestamp'] < history_end + pd.Timedelta(days=1))
+        ]
+    
     df_trips = df_trips[(df_trips['timestamp'] >= start_ts) & (df_trips['timestamp'] < end_ts)]
     if df_trips.empty:
         raise ValueError(
@@ -367,7 +380,9 @@ def load_and_process_data_with_date_range(
             'message': f'Analyzing hourly trip patterns for {len(station_uids)} stations...'
         })
     
-    station_hourly_patterns = calculate_hourly_patterns(df_trips, station_uids)
+    station_hourly_patterns = calculate_hourly_patterns(
+        df_trips if df_history is None else df_history, station_uids
+    )
 
     # Load station attributes if path provided
     if station_attributes_path and os.path.exists(station_attributes_path):

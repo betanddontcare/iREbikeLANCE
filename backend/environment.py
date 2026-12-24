@@ -4,10 +4,11 @@ Bike sharing environment implementation for reinforcement learning.
 
 import gymnasium as gym
 import numpy as np
+import pandas as pd
 import logging
 from gymnasium import spaces
 from numba import njit
-from config import OPTIMAL_REWARD_WEIGHTS
+from config import DEMAND_FORECAST_HOURS, OPTIMAL_REWARD_WEIGHTS
 
 logger = logging.getLogger(__name__)
 
@@ -98,7 +99,6 @@ class BikeSharingEnv(gym.Env):
             for s_id in station_uids:
                 self.station_attributes[s_id] = {'d_city_cen': 0.0, 'pop_2023': 0.0}
 
-        self.weather_data = weather_data if weather_data else {}
         self.max_bikes = max_bikes
         self.time_step_minutes = time_step_minutes
         self.max_episode_length = max_episode_length
@@ -121,7 +121,11 @@ class BikeSharingEnv(gym.Env):
         # learns from the whole date range and not only from its first day.
         self.random_start = random_start
         self.episode_starts = self._find_episode_starts()
-        self.expected_demand = self._calculate_expected_demand()
+
+        # What the agent knows about the outside world at each step
+        self.expected_flow = self._calculate_expected_flow()
+        self.demand_forecast = self._forecast_demand()
+        self.weather_features = self._prepare_weather_features(weather_data)
 
         # Default target state
         self.target_fraction = 0.5
@@ -188,27 +192,53 @@ class BikeSharingEnv(gym.Env):
         ]
         return starts or [0]
 
-    def _calculate_expected_demand(self):
-        """Expected net inflow (arrivals - departures) of each station, scaled to [-1, 1].
+    @staticmethod
+    def _day_type_and_hour(ts):
+        """Key of the historical patterns for a moment in time."""
+        return ('weekend' if ts.weekday() >= 5 else 'weekday', ts.hour)
 
-        One array per day type and hour, from the historical patterns. Negative: the station is about
-        to lose bikes; positive: it is about to fill up.
+    def _calculate_expected_flow(self):
+        """Usual net inflow (arrivals - departures) of each station, in bikes per hour.
+
+        One array per day type and hour, from the historical patterns. Negative: the station usually
+        loses bikes at that time; positive: it fills up.
         """
-        expected_demand = {}
-        if not self.station_hourly_patterns:
-            return expected_demand
+        expected_flow = {}
+        patterns = self.station_hourly_patterns or {}
 
         for day_type in ('weekday', 'weekend'):
             for hour in range(24):
                 net_inflow = np.zeros(self.num_stations, dtype=np.float32)
                 for i, uid in enumerate(self.station_uids):
-                    pattern = self.station_hourly_patterns.get(uid, {}).get(day_type, {}).get(hour)
+                    pattern = patterns.get(uid, {}).get(day_type, {}).get(hour)
                     if pattern:
                         net_inflow[i] = pattern['inflow'] - pattern['outflow']
-                peak = np.abs(net_inflow).max()
-                expected_demand[(day_type, hour)] = net_inflow / peak if peak > 0 else net_inflow
+                expected_flow[(day_type, hour)] = net_inflow
 
-        return expected_demand
+        return expected_flow
+
+    def _forecast_demand(self):
+        """Expected change in the number of bikes at each station over the next hours.
+
+        One row per time step. When the agent decides, the trips of the current step are already over,
+        so the forecast starts with the next step.
+        """
+        steps_ahead = DEMAND_FORECAST_HOURS * 60 // self.time_step_minutes
+        time_step = pd.Timedelta(minutes=self.time_step_minutes)
+        times = self.time_steps + [self.time_steps[-1] + time_step * i for i in range(1, steps_ahead + 1)]
+
+        hourly_flow = np.array([self.expected_flow[self._day_type_and_hour(ts)] for ts in times])
+        total_flow = np.cumsum(hourly_flow * self.time_step_minutes / 60, axis=0)
+        return (total_flow[steps_ahead:] - total_flow[:-steps_ahead]).astype(np.float32)
+
+    def _prepare_weather_features(self, weather_data):
+        """Temperature, condition, precipitation and wind for each time step, from its latest record."""
+        if weather_data is None or weather_data.empty:
+            return np.zeros((self.total_steps, 4), dtype=np.float32)
+
+        records = weather_data.set_index('timestamp').sort_index()
+        records = records[['temperature', 'category', 'precipitation', 'wind_speed']]
+        return records.reindex(self.time_steps, method='ffill').bfill().to_numpy(dtype=np.float32)
 
     def _is_proactive_move(self, from_station, to_station, fill, target_fill):
         """Check if a move anticipates demand.
@@ -219,13 +249,12 @@ class BikeSharingEnv(gym.Env):
         if self.current_step >= self.total_steps:
             return False
 
-        ts = self.time_steps[self.current_step]
-        demand = self.expected_demand.get(('weekend' if ts.weekday() >= 5 else 'weekday', ts.hour))
-        if demand is None:
-            return False
+        # Only flows over 10% of the largest one count as expected demand
+        flow = self.expected_flow[self._day_type_and_hour(self.time_steps[self.current_step])]
+        threshold = 0.1 * np.abs(flow).max()
 
-        feeds = demand[to_station] < -0.1 and fill[to_station] < target_fill[to_station]
-        relieves = demand[from_station] > 0.1 and fill[from_station] > target_fill[from_station]
+        feeds = flow[to_station] < -threshold and fill[to_station] < target_fill[to_station]
+        relieves = flow[from_station] > threshold and fill[from_station] > target_fill[from_station]
         return bool(feeds or relieves)
 
     def _update_targets_by_time(self, hour, is_weekend):
@@ -441,7 +470,10 @@ class BikeSharingEnv(gym.Env):
         # 3. Current step of the episode, normalized
         obs_list.append(float(self.current_step - self.episode_start_step) / self.max_episode_length)
 
-        # 4. Weather and time features (simplified)
+        # At the end of the data there is no current step any more, so the last one stays valid
+        known_step = min(self.current_step, self.total_steps - 1)
+
+        # 4. Weather and time features
         if self.current_step < len(self.time_steps):
             ts = self.time_steps[self.current_step]
             hour = ts.hour + ts.minute / 60.0
@@ -452,7 +484,7 @@ class BikeSharingEnv(gym.Env):
             sin_hour, cos_hour = (0.0, 0.0)
             is_weekend = 0.0
 
-        obs_list.extend([15.0, 2, 0.0, 10.0])  # Simple weather placeholder
+        obs_list.extend(self.weather_features[known_step])
         obs_list.extend([sin_hour, cos_hour, is_weekend])
 
         # 5. Station attributes (simplified)
@@ -471,9 +503,8 @@ class BikeSharingEnv(gym.Env):
                 st_dict.get('d_sport', 0.0)
             ])
 
-        # 6. Expected demand (simplified)
-        expected_demand = np.zeros(self.num_stations, dtype=np.float32)
-        obs_list.extend(expected_demand)
+        # 6. Demand forecast: expected change in the number of bikes at each station
+        obs_list.extend(self.demand_forecast[known_step])
 
         # 7. Target bike counts
         obs_list.extend(self.station_target)

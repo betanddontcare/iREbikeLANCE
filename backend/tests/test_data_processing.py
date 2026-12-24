@@ -110,11 +110,28 @@ class TestLoadAndProcess:
         assert grouped_bikes[pd.Timestamp('2023-05-15 10:00')] == {'800': 1, '900': 2}
     
     def test_hourly_patterns(self, small_dataset):
-        """Departures and arrivals are counted per day type and hour."""
+        """Departures and arrivals are averaged over the days, per day type and hour."""
         patterns = self.load(small_dataset, top_n_stations=3)[6]
         
-        assert patterns['900']['weekday'][8] == {'outflow': 2, 'inflow': 4, 'ratio': 2 / 6}
+        assert patterns['900']['weekday'][8] == {'outflow': 1, 'inflow': 2, 'ratio': 1 / 3}
         assert patterns['900']['weekend'][8] == {'outflow': 0, 'inflow': 0, 'ratio': 0.5}
+    
+    def test_demand_history_is_separate_from_the_simulated_days(self, small_dataset):
+        """A model is tested with the demand known from its training, without looking at the tested days."""
+        with open(small_dataset['trips'], encoding='utf-8') as f:
+            trips = json.load(f)
+        # Much more traffic on the tested day
+        trips['bike3'] = [{'from': '900', 'to': '800', 'departure_time': '2023-05-17T08:30:00'}] * 50
+        with open(small_dataset['trips'], 'w', encoding='utf-8') as f:
+            json.dump(trips, f)
+        
+        tested_day = {'start_date': '2023-05-17', 'end_date': '2023-05-17'}
+        grouped_trips, *_, patterns = self.load(
+            small_dataset, history_period=('2023-05-15', '2023-05-16'), **tested_day
+        )
+        assert len(grouped_trips[pd.Timestamp('2023-05-17 08:30')]) == 51
+        assert patterns['900']['weekday'][8]['outflow'] == 1
+        assert self.load(small_dataset, **tested_day)[6]['900']['weekday'][8]['outflow'] == 51
     
     def test_range_without_trips_is_an_error(self, small_dataset):
         """Training on an empty period must fail instead of reporting 0% success."""

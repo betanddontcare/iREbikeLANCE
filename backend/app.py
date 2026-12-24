@@ -957,10 +957,13 @@ def create_test_environment(training_setup, start_date, end_date):
             json_bike_counts_path=bike_counts_path,
             station_capacity_map=build_station_capacity_mapping(bike_counts_path, station_info_path),
             station_attributes_path=get_data_file_path('attributes.geojson'),
+            weather_data=load_weather_data(get_data_file_path('weather.csv')),
             start_date=start_date,
             end_date=end_date,
             max_bikes_users=training_setup['max_bikes_users'],
-            station_uids=training_setup['station_uids']
+            station_uids=training_setup['station_uids'],
+            # The agent knows the usual demand from its training, not the demand of the tested days
+            history_period=(training_setup['start_date'], training_setup['end_date'])
         )
     )
     distance_matrix, _ = build_distance_matrix(station_info_path, station_uids)

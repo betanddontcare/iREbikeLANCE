@@ -47,6 +47,10 @@ WEATHER_MAPPING = {
     'Moderate or heavy rain shower': 8
 }
 
+# How far ahead the agent sees the expected demand. Two hours gave the best results on the training period
+# for a simple rule: move bikes from the station with the largest expected surplus to the largest shortage.
+DEMAND_FORECAST_HOURS = 2
+
 # weather.csv has no header row: hourly records for a grid of points over the city
 WEATHER_COLUMNS = ['timestamp', 'lat', 'lng', 'temperature', 'condition', 'precipitation', 'wind_speed']
 

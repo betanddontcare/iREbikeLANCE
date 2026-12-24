@@ -24,7 +24,7 @@ The core challenge addressed is the inherent demand imbalance in BSS, where stat
 *   **Sophisticated Backend (Flask, Python):**
     *   🔩 **PPO-Based RL Agent:** Utilizes Proximal Policy Optimization for stable and efficient learning of rebalancing policies.
     *   🏙️ **Realistic Simulation Environment:** Custom Gym-compliant environment powered by historical BSS data from Warsaw (over 300 stations, extensive trip/weather/attribute data).
-    *   📝 **Rich State Representation:** The RL agent observes a detailed state including bike distribution, station capacities, temporal dynamics, weather conditions, station attributes, demand forecasts, and adaptive fill targets.
+    *   📝 **Rich State Representation:** The RL agent observes a detailed state including bike distribution, station capacities, temporal dynamics, weather conditions, station attributes, demand forecasts (the usual change in the number of bikes at each station over the next two hours, calculated from the training period), and adaptive fill targets.
     *   🌍 **Geospatial Awareness:** Incorporates real-world distances between stations (Haversine formula) to model logistical costs accurately.
     *   🌡️ **Advanced Weather Modeling:** Integrates detailed weather data, impacting simulated user behavior and agent's reward.
     *   🎯 **Adaptive Fill Targets:** Station fill targets are dynamically adjusted based on time of day, day type, historical patterns, and surrounding Points of Interest (POI).
