@@ -40,12 +40,18 @@ build/
 .next/
 .yarn/
 .pnpm-debug.log
-package-lock.json
 yarn.lock
 .env.local
 .env.development.local
 .env.test.local
 .env.production.local
+
+# ─── DATA unpacked from the archives, trained models ─
+backend/data/*.json
+backend/data/*.geojson
+backend/data/*.csv
+backend/data/snapshots_json_data/*.json
+backend/data/trained_models/
 
 # ─── IDEs and OS ────────────────────────────────────
 .vscode/

@@ -45,6 +45,8 @@ class TestUtils:
     
     @pytest.mark.parametrize("start_date,end_date,should_be_valid", [
         ('2023-05-15', '2023-05-20', True),
+        ('2023-05-15', '2023-05-15', True),
+        (None, '2023-05-15', False),
         ('2023-05-20', '2023-05-15', False),
         ('invalid', '2023-05-15', False),
     ])

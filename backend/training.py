@@ -3,27 +3,34 @@ Training logic and model management for bike sharing RL application.
 """
 
 import os
+import json
 import time
+import pickle
 import logging
 import multiprocessing
 import numpy as np
-from datetime import datetime
 from stable_baselines3 import PPO
 from stable_baselines3.common.monitor import Monitor
 from stable_baselines3.common.vec_env import DummyVecEnv, VecNormalize
-from stable_baselines3.common.evaluation import evaluate_policy
 from stable_baselines3.common.callbacks import BaseCallback
 from stable_baselines3.common.utils import set_random_seed
 
+from config import OPTIMAL_REWARD_WEIGHTS
 from environment import BikeSharingEnv
 from data_processing import (
     load_station_ids_from_bikes_file,
     build_station_capacity_mapping,
     load_and_process_data_with_date_range
 )
-from utils import build_distance_matrix, handle_env_reset
+from utils import build_distance_matrix
 
 logger = logging.getLogger(__name__)
+
+# Days of the training period used to evaluate the agent during and after training
+EVAL_DAYS = 10
+
+# Saved next to the model: stations, bikes and reward weights it was trained with
+TRAINING_SETUP_FILE = "training_setup.json"
 
 class BikeShareMetricsCallback(BaseCallback):
     """Callback for tracking training metrics during RL training."""
@@ -33,6 +40,14 @@ class BikeShareMetricsCallback(BaseCallback):
         self.eval_env = eval_env
         self.eval_freq = eval_freq
         self.status_queue = status_queue 
+        self.start_time = time.time()
+        self.last_report_time = 0.0
+        self.last_logged_step = 0
+        self.episodes = 0
+        self.last_loss = None
+        # Always the same days, spread evenly over the training period, so that evaluations are comparable
+        days = np.linspace(0, len(eval_env.episode_starts) - 1, EVAL_DAYS).astype(int)
+        self.eval_starts = [eval_env.episode_starts[i] for i in np.unique(days)]
         self.metrics = {
             'timesteps': [],
             'rewards': [],
@@ -44,74 +59,58 @@ class BikeShareMetricsCallback(BaseCallback):
         }
 
     def _on_step(self):
-        if self.n_calls % 100 == 0 and self.status_queue:
-            progress = min(95, (self.num_timesteps / getattr(self.model, 'total_timesteps', 100000)) * 100)
-            self.status_queue.put({
-                'status': 'training',
-                'progress': int(progress),
-                'message': f'Training step {self.num_timesteps}...',
-                'metrics': {
-                    'timestep': self.num_timesteps,
-                    'episodes': len(getattr(self.model, 'ep_info_buffer', [])),
-                    'learning_rate': self.model.learning_rate,
-                    'elapsed_time': time.time() - getattr(self, 'start_time', time.time())
-                }
-            })
-            
-        if self.n_calls % self.eval_freq != 0:
-            return True
-
-        # Evaluate agent
-        obs, _ = handle_env_reset(self.eval_env.reset())
-        done = False
-        total_reward = 0.0
-        bikes_moved = 0
-        trips_completed = 0
-        trips_failed = 0
-        dist_errors = []
-        empty_counts = []
-        full_counts = []
-
-        while not done:
-            action, _ = self.model.predict(obs, deterministic=True)
-            obs, reward, done, info = self.eval_env.step(action)
-
-            total_reward += float(reward[0])
-
-            if 'bikes_moved' in info[0]:
-                bikes_moved += info[0]['bikes_moved']
-            if 'trips_completed' in info[0]:
-                trips_completed += info[0].get('trips_completed', 0)
-            if 'trips_failed' in info[0]:
-                trips_failed += info[0].get('trips_failed', 0)
-            if 'dist_error' in info[0]:
-                dist_errors.append(float(info[0]['dist_error']))
-            if 'empty_stations' in info[0]:
-                empty_counts.append(int(info[0]['empty_stations']))
-            if 'full_stations' in info[0]:
-                full_counts.append(int(info[0]['full_stations']))
-
-        # Calculate success rate
-        if trips_completed + trips_failed > 0:
-            success_rate = 100 * trips_completed / (trips_completed + trips_failed)
-        else:
-            success_rate = 0
-
-        # Store metrics (episode means of the per-step values reported by the environment)
-        self.metrics['timesteps'].append(self.num_timesteps)
-        self.metrics['rewards'].append(float(total_reward))
-        self.metrics['trip_success_rate'].append(float(success_rate))
-        self.metrics['bikes_moved'].append(int(bikes_moved))
-        self.metrics['distribution_error'].append(float(np.mean(dist_errors)) if dist_errors else None)
-        self.metrics['empty_stations'].append(float(np.mean(empty_counts)) if empty_counts else None)
-        self.metrics['full_stations'].append(float(np.mean(full_counts)) if full_counts else None)
-
-        if self.verbose > 0:
-            logger.info(f"Evaluation at step {self.num_timesteps}:")
-            logger.info(f"  Reward: {float(total_reward):.2f}")
-            logger.info(f"  Success rate: {success_rate:.2f}%")
-
+        self.episodes += int(np.sum(self.locals['dones']))
+        # The loss stays in the logger only until the next dump, so keep the latest one
+        self.last_loss = self.logger.name_to_value.get('train/loss', self.last_loss)
+        
+        if self.status_queue and time.time() - self.last_report_time >= 1:
+            self._report_progress()
+        
+        if self.n_calls % self.eval_freq == 0:
+            self.evaluate()
+        
         return True
+
+    def _report_progress(self):
+        """Send progress and live metrics to the server, with a log line every 1000 steps."""
+        self.last_report_time = time.time()
+        finished_episodes = self.model.ep_info_buffer
+        update = {
+            'status': 'training',
+            'progress': 30 + int(65 * min(1.0, self.num_timesteps / self.model.total_timesteps)),
+            'metrics': {
+                'timestep': self.num_timesteps,
+                'episodes': self.episodes,
+                'ep_rew_mean': float(np.mean([ep['r'] for ep in finished_episodes])) if finished_episodes else None,
+                'loss': float(self.last_loss) if self.last_loss is not None else None,
+                'learning_rate': self.model.learning_rate,
+                'elapsed_time': time.time() - self.start_time
+            }
+        }
+        if self.num_timesteps - self.last_logged_step >= 1000:
+            self.last_logged_step = self.num_timesteps
+            update['message'] = f'Training step {self.num_timesteps}...'
+        self.status_queue.put(update)
+
+    def evaluate(self):
+        """Evaluate the current policy and record its metrics (averages over the evaluated days)."""
+        # Observations are normalized with the statistics of the training environment, as in training
+        result = evaluate_trained_model(self.model, self.eval_env, self.training_env, self.eval_starts)
+        
+        self.metrics['timesteps'].append(self.num_timesteps)
+        self.metrics['rewards'].append(result['avg_reward'])
+        self.metrics['trip_success_rate'].append(result['success_rate'])
+        self.metrics['bikes_moved'].append(round(result['avg_relocations_per_episode'], 1))
+        self.metrics['distribution_error'].append(result['distribution_error'])
+        self.metrics['empty_stations'].append(result['empty_stations'])
+        self.metrics['full_stations'].append(result['full_stations'])
+        
+        if self.verbose > 0:
+            logger.info(f"Evaluation at step {self.num_timesteps} ({result['episodes']} days):")
+            logger.info(f"  Reward: {result['avg_reward']:.2f}")
+            logger.info(f"  Success rate: {result['success_rate']:.2f}%")
+        
+        return result
 
 def train_with_distance_awareness_with_debug(
     json_trips_path,
@@ -145,7 +144,7 @@ def train_with_distance_awareness_with_debug(
     if status_queue:
         status_queue.put({
             'status': 'data_preparation', 
-            'progress': 15, 
+            'progress': 3, 
             'message': f'Loading station data and limiting to {max_bikes_users or "all"} bikes...'
         })
     
@@ -171,7 +170,7 @@ def train_with_distance_awareness_with_debug(
             bikes_msg = f" (limited to {max_bikes_users} bikes)" if max_bikes_users else ""
             status_queue.put({
                 'status': 'data_preparation', 
-                'progress': 25, 
+                'progress': 4, 
                 'message': f'Processing trip data{bikes_msg} and station information for {len(valid_station_ids)} stations...'
             })
         
@@ -205,7 +204,7 @@ def train_with_distance_awareness_with_debug(
         if status_queue:
             status_queue.put({
                 'status': 'environment_setup', 
-                'progress': 35, 
+                'progress': 25, 
                 'message': 'Building distance matrix and creating RL environment...'
             })
         
@@ -216,7 +215,7 @@ def train_with_distance_awareness_with_debug(
             if status_queue:
                 status_queue.put({
                     'status': 'distance_matrix_ready',
-                    'progress': 40,
+                    'progress': 26,
                     'message': f'Built {distance_matrix.shape[0]}x{distance_matrix.shape[1]} distance matrix, creating RL environment...'
                 })
             logger.info(f"[{process_name}] Built distance matrix: {distance_matrix.shape}")
@@ -230,7 +229,7 @@ def train_with_distance_awareness_with_debug(
             # Use provided reward weights or optimal defaults
             final_reward_weights = reward_weights if reward_weights is not None else OPTIMAL_REWARD_WEIGHTS.copy()
             
-            def make_env():
+            def make_env(training):
                 return BikeSharingEnv(
                     grouped_trips=grouped_trips,
                     grouped_bike_counts=grouped_bikes,
@@ -241,43 +240,32 @@ def train_with_distance_awareness_with_debug(
                     max_bikes=50,
                     time_step_minutes=15,
                     max_episode_length=96,
-                    debug=True,
+                    debug=training,
                     adaptive_targets=True,
                     station_hourly_patterns=station_hourly_patterns,
                     reward_weights=final_reward_weights,
                     distance_matrix=distance_matrix,
-                    station_info_json=station_info_json
+                    station_info_json=station_info_json,
+                    random_start=training
                 )
             
-            # Test environment creation
-            logger.info(f"[{process_name}] Testing environment creation...")
-            test_env = make_env()
-            test_obs_result = test_env.reset()
-
-            # Handle Gymnasium tuple return (observation, info)
-            if isinstance(test_obs_result, tuple):
-                test_obs, test_info = test_obs_result
-            else:
-                test_obs = test_obs_result
-
+            # Evaluation environment: the same data, but on chosen days instead of random ones
+            eval_env = make_env(training=False)
+            test_obs, _ = eval_env.reset()
             logger.info(f"[{process_name}] Environment test successful. Observation shape: {test_obs.shape}")
 
             if status_queue:
                 status_queue.put({
                     'status': 'environment_tested',
-                    'progress': 48,
+                    'progress': 27,
                     'message': f'Environment test successful (obs shape: {test_obs.shape}), setting up training...'
                 })
             
-            # Create vectorized environment
-            env = DummyVecEnv([make_env])
+            # Training environment: Monitor counts episodes and their rewards, VecNormalize scales the data
+            env = DummyVecEnv([lambda: Monitor(make_env(training=True))])
             env = VecNormalize(env, norm_obs=True, norm_reward=True, clip_obs=10.)
-            logger.info(f"[{process_name}] Created and normalized vectorized environment")
-            
-            # Create evaluation environment
-            eval_env = DummyVecEnv([make_env])
-            eval_env = VecNormalize(eval_env, norm_obs=True, norm_reward=False, clip_obs=10.)
-            logger.info(f"[{process_name}] Created evaluation environment")
+            logger.info(f"[{process_name}] Created training environment: "
+                        f"episodes start on {len(eval_env.episode_starts)} different days")
             
         except Exception as e:
             logger.error(f"[{process_name}] Error creating environment: {e}", exc_info=True)
@@ -286,7 +274,7 @@ def train_with_distance_awareness_with_debug(
         if status_queue:
             status_queue.put({
                 'status': 'model_creation', 
-                'progress': 45, 
+                'progress': 28, 
                 'message': 'Creating and configuring PPO model...'
             })
         
@@ -327,7 +315,7 @@ def train_with_distance_awareness_with_debug(
         if status_queue:
             status_queue.put({
                 'status': 'training', 
-                'progress': 50, 
+                'progress': 30, 
                 'message': f'Starting RL training for {total_timesteps} timesteps...'
             })
         
@@ -353,205 +341,154 @@ def train_with_distance_awareness_with_debug(
         stats_path = os.path.join(output_dir, "vec_normalize.pkl")
         env.save(stats_path)
         
+        with open(os.path.join(output_dir, TRAINING_SETUP_FILE), 'w', encoding='utf-8') as f:
+            json.dump({
+                'station_uids': station_uids,
+                'max_bikes_users': max_bikes_users,
+                'reward_weights': final_reward_weights,
+                'start_date': start_date,
+                'end_date': end_date,
+                'total_timesteps': total_timesteps,
+                'seed': seed
+            }, f, indent=2)
+        
         logger.info(f"[{process_name}] Model saved to: {model_path}")
         logger.info(f"[{process_name}] Normalization stats saved to: {stats_path}")
         
-        # 9. Evaluate final model
+        # 9. Evaluate final model: the reported metrics describe exactly the model that was saved
         logger.info(f"[{process_name}] Evaluating final model...")
-        mean_reward, std_reward = evaluate_policy(model, eval_env, n_eval_episodes=10)
+        if status_queue:
+            status_queue.put({
+                'status': 'evaluating',
+                'progress': 96,
+                'message': f'Evaluating the trained model on {len(callback.eval_starts)} days...'
+            })
+        final_result = callback.evaluate()
         
         # 10. Prepare metrics
         training_duration = time.time() - start_time
         metrics = {
-            'mean_reward': float(mean_reward),
-            'std_reward': float(std_reward),
-            'eval_episodes': 10,
+            'mean_reward': final_result['avg_reward'],
+            'std_reward': final_result['std_reward'],
+            'eval_episodes': final_result['episodes'],
             'training_timesteps': total_timesteps,
-            # No evaluation ran (fewer steps than eval_freq): report missing values, never placeholders
-            'success_rate_eval': callback.metrics['trip_success_rate'][-1] if callback.metrics['trip_success_rate'] else None,
-            'avg_bikes_moved': callback.metrics['bikes_moved'][-1] if callback.metrics['bikes_moved'] else None,
+            'success_rate_eval': final_result['success_rate'],
+            'avg_bikes_moved': round(final_result['avg_relocations_per_episode'], 1),
             'training_duration': training_duration,
             'training_metrics': callback.metrics  # Include full training metrics
         }
         
         logger.info(f"[{process_name}] Training completed successfully!")
-        logger.info(f"[{process_name}] Final evaluation - Mean reward: {mean_reward:.2f} ± {std_reward:.2f}")
+        logger.info(f"[{process_name}] Final evaluation - Success rate: {final_result['success_rate']:.1f}%, "
+                    f"mean reward: {final_result['avg_reward']:.2f} ± {final_result['std_reward']:.2f}")
         logger.info(f"[{process_name}] Training duration: {training_duration:.1f} seconds")
         
         return model, metrics
         
     except Exception as e:
         logger.error(f"[{process_name}] Critical error in training function: {e}", exc_info=True)
-        if status_queue:
-            status_queue.put({
-                'status': 'error',
-                'progress': 50,
-                'message': f'Training error: {str(e)}',
-                'error_details': traceback.format_exc()
-            })
         raise
 
-def evaluate_baseline_model(env, n_episodes=3):
-    """Evaluate baseline model (random decisions)."""
-    total_reward = 0
-    total_relocations = 0
-    total_trips_completed = 0
-    total_trips_failed = 0
-    decisions = []
-    
-    for episode in range(n_episodes):
-        obs, _ = handle_env_reset(env.reset())
-        done = False
-        episode_reward = 0
-        
-        while not done:
-            # Random decisions
-            action = env.action_space.sample()
-            obs, reward, done, truncated, info = env.step(action)
-            episode_reward += reward
-            
-            if info.get('bikes_moved', 0) > 0:
-                total_relocations += info['bikes_moved']
-                decisions.append({
-                    'from_station': info.get('from_station_id', 'unknown'),
-                    'to_station': info.get('to_station_id', 'unknown'),
-                    'bikes_moved': info['bikes_moved'],
-                    'distance': info.get('move_distance', 0),
-                    'efficiency': 'Random'
-                })
-            
-            total_trips_completed += info.get('trips_completed', 0)
-            total_trips_failed += info.get('trips_failed', 0)
-            
-            if done or truncated:
-                break
-        
-        total_reward += episode_reward
-    
-    avg_reward = total_reward / n_episodes
-    success_rate = 0
-    if total_trips_completed + total_trips_failed > 0:
-        success_rate = (total_trips_completed / (total_trips_completed + total_trips_failed)) * 100
-    
-    return {
-        'avg_reward': float(avg_reward),
-        'success_rate': float(success_rate),
-        'total_relocations': int(total_relocations),
-        'avg_relocations_per_episode': float(total_relocations / n_episodes),
-        'avg_distance': float(np.mean([d.get('distance', 0) for d in decisions])) if decisions else 0.0,
-        'decisions': decisions[:10]
-    }
+def run_episodes(env, choose_action, label, episode_starts=None):
+    """Run one episode from each start step (by default: every day of env) and sum up the results.
 
-def evaluate_trained_model(model, env, n_episodes=3, obs_normalizer=None):
-    """Evaluate trained model on full episodes (same protocol as the baseline).
-
-    obs_normalizer: the VecNormalize statistics saved with the model; the policy was trained
-    on normalized observations, so they are normalized the same way here.
+    choose_action maps an observation to an action; label describes the decisions in the UI.
     """
-    total_reward = 0
-    total_relocations = 0
-    total_trips_completed = 0
-    total_trips_failed = 0
+    episode_rewards = []
     decisions = []
-
-    for episode in range(n_episodes):
-        obs, _ = handle_env_reset(env.reset())
-        done = False
-        episode_reward = 0
-
-        while not done:
-            policy_obs = obs_normalizer.normalize_obs(obs) if obs_normalizer is not None else obs
-            action, _ = model.predict(policy_obs, deterministic=True)
-            obs, reward, done, truncated, info = env.step(action)
-            episode_reward += reward
-            
-            if info.get('bikes_moved', 0) > 0:
-                total_relocations += info['bikes_moved']
-                decisions.append({
-                    'from_station': info.get('from_station_id', 'unknown'),
-                    'to_station': info.get('to_station_id', 'unknown'),
-                    'bikes_moved': info['bikes_moved'],
-                    'distance': info.get('move_distance', 0),
-                    'efficiency': 'Trained'
-                })
-            
-            total_trips_completed += info.get('trips_completed', 0)
-            total_trips_failed += info.get('trips_failed', 0)
-            
-            if done or truncated:
-                break
-        
-        total_reward += episode_reward
+    dist_errors, empty_counts, full_counts = [], [], []
+    trips_completed = 0
+    trips_failed = 0
+    bikes_relocated = 0
     
-    avg_reward = total_reward / n_episodes
-    success_rate = 0
-    if total_trips_completed + total_trips_failed > 0:
-        success_rate = (total_trips_completed / (total_trips_completed + total_trips_failed)) * 100
+    for start_step in (env.episode_starts if episode_starts is None else episode_starts):
+        obs, _ = env.reset(options={'start_step': start_step})
+        done = False
+        episode_reward = 0.0
+        
+        while not done:
+            obs, reward, terminated, truncated, info = env.step(choose_action(obs))
+            done = terminated or truncated
+            episode_reward += float(reward)
+            trips_completed += info['trips_completed']
+            trips_failed += info['trips_failed']
+            dist_errors.append(info['dist_error'])
+            empty_counts.append(info['empty_stations'])
+            full_counts.append(info['full_stations'])
+            
+            if info['bikes_moved'] > 0:
+                bikes_relocated += info['bikes_moved']
+                decisions.append({
+                    'from_station': info['from_station_id'],
+                    'to_station': info['to_station_id'],
+                    'bikes_moved': info['bikes_moved'],
+                    'distance': info['move_distance'],
+                    'efficiency': label
+                })
+        
+        episode_rewards.append(episode_reward)
+    
+    trips_total = trips_completed + trips_failed
     
     return {
-        'avg_reward': float(avg_reward),
-        'success_rate': float(success_rate),
-        'total_relocations': int(total_relocations),
-        'avg_relocations_per_episode': float(total_relocations / n_episodes),
-        'avg_distance': float(np.mean([d.get('distance', 0) for d in decisions])) if decisions else 0.0,
+        'avg_reward': float(np.mean(episode_rewards)),
+        'std_reward': float(np.std(episode_rewards)),
+        'success_rate': 100.0 * trips_completed / trips_total if trips_total > 0 else 0.0,
+        'episodes': len(episode_rewards),
+        'total_relocations': int(bikes_relocated),
+        'avg_relocations_per_episode': bikes_relocated / len(episode_rewards),
+        'avg_distance': float(np.mean([d['distance'] for d in decisions])) if decisions else 0.0,
+        'distribution_error': float(np.mean(dist_errors)),
+        'empty_stations': float(np.mean(empty_counts)),
+        'full_stations': float(np.mean(full_counts)),
         'decisions': decisions[:10]
     }
 
-def compare_models_baseline_vs_user(user_model_path, env_factory):
-    """Compare baseline vs user model with SAME environment."""
-    results = {}
+def evaluate_baseline_model(env, seed=42):
+    """Evaluate baseline model (random decisions) on every day of env."""
+    env.action_space.seed(seed)
+    return run_episodes(env, lambda obs: env.action_space.sample(), 'Random')
+
+def evaluate_trained_model(model, env, obs_normalizer, episode_starts=None):
+    """Evaluate trained model, by default on every day of env (same protocol as the baseline).
+
+    obs_normalizer: the VecNormalize statistics from training; the policy was trained on normalized
+    observations, so they have to be normalized the same way here.
+    """
+    def choose_action(obs):
+        action, _ = model.predict(obs_normalizer.normalize_obs(obs), deterministic=True)
+        return action
     
-    # 1. Baseline model (random decisions)
-    logger.info("Evaluating baseline model with random decisions...")
-    baseline_env = env_factory()
-    baseline_results = evaluate_baseline_model(baseline_env, n_episodes=3)
-    results['baseline'] = {
-        'name': 'Baseline (Random)',
-        'description': 'Random decisions without training',
-        **baseline_results
-    }
+    return run_episodes(env, choose_action, 'Trained', episode_starts)
+
+def load_training_setup(model_path):
+    """Load the stations, bikes limit and reward weights a saved model was trained with."""
+    with open(os.path.join(os.path.dirname(model_path), TRAINING_SETUP_FILE), 'r', encoding='utf-8') as f:
+        return json.load(f)
+
+def compare_models_baseline_vs_user(user_model_path, env, seed=42):
+    """Compare baseline vs user model in the SAME environment, on the same days."""
+    user_model = PPO.load(user_model_path)
+    with open(os.path.join(os.path.dirname(user_model_path), "vec_normalize.pkl"), "rb") as f:
+        obs_normalizer = pickle.load(f)
     
-    # 2. User model (trained)
+    logger.info(f"Evaluating baseline model with random decisions on {len(env.episode_starts)} days...")
+    baseline_results = evaluate_baseline_model(env, seed=seed)
+    
     logger.info("Evaluating user trained model...")
-    if os.path.exists(user_model_path):
-        try:
-            from stable_baselines3 import PPO
-            import pickle
-            user_model = PPO.load(user_model_path)
-            # Observation normalization statistics saved next to the model during training
-            obs_normalizer = None
-            stats_path = os.path.join(os.path.dirname(user_model_path), "vec_normalize.pkl")
-            if os.path.exists(stats_path):
-                with open(stats_path, "rb") as f:
-                    obs_normalizer = pickle.load(f)
-                obs_normalizer.training = False
-                logger.info(f"Loaded observation normalization statistics: {stats_path}")
-            else:
-                logger.warning("vec_normalize.pkl not found next to the model - evaluating on raw observations")
-            user_env = env_factory()  # Use SAME environment factory
-            user_results = evaluate_trained_model(user_model, user_env, n_episodes=3, obs_normalizer=obs_normalizer)
-            results['user'] = {
-                'name': 'Your Trained Model', 
-                'description': 'Your model trained with custom reward weights',
-                **user_results
-            }
-            logger.info(f"User model evaluation completed: {user_results['success_rate']:.1f}% success rate")
-        except Exception as e:
-            logger.error(f"Error evaluating user model: {e}")
-            results['user'] = {
-                'name': 'Your Trained Model',
-                'description': f'Error loading model: {str(e)}',
-                'avg_reward': 0, 'success_rate': 0, 'total_relocations': 0,
-                'decisions': []
-            }
-    else:
-        results['user'] = {
-            'name': 'Your Trained Model',
-            'description': 'Model file not found',
-            'avg_reward': 0, 'success_rate': 0, 'total_relocations': 0,
-            'decisions': []
-        }
+    user_results = evaluate_trained_model(user_model, env, obs_normalizer)
+    logger.info(f"Success rate: baseline {baseline_results['success_rate']:.1f}%, "
+                f"user model {user_results['success_rate']:.1f}%")
     
-    return results
-
-
+    return {
+        'baseline': {
+            'name': 'Baseline (Random)',
+            'description': 'Random decisions without training',
+            **baseline_results
+        },
+        'user': {
+            'name': 'Your Trained Model', 
+            'description': 'Your model trained with custom reward weights',
+            **user_results
+        }
+    }

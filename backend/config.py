@@ -47,6 +47,9 @@ WEATHER_MAPPING = {
     'Moderate or heavy rain shower': 8
 }
 
+# weather.csv has no header row: hourly records for a grid of points over the city
+WEATHER_COLUMNS = ['timestamp', 'lat', 'lng', 'temperature', 'condition', 'precipitation', 'wind_speed']
+
 # Required data files
 REQUIRED_FILES = {
     "trips": ('trips.json', 'Trip data'),
@@ -58,11 +61,14 @@ REQUIRED_FILES = {
 
 # API configuration
 API_CONFIG = {
-    'host': '0.0.0.0',
+    'host': '127.0.0.1',  # only this computer; '0.0.0.0' would open the API to the whole local network
     'port': 5000,
-    'debug': True,
+    'debug': False,  # True enables a debugger that can run code on this computer: never use it with '0.0.0.0'
     'threaded': True
 }
+
+# Pages allowed to call the API: the frontend opened on this computer, on any port
+CORS_ORIGINS = [r'^https?://(localhost|127\.0\.0\.1)(:\d+)?$']
 
 # Logging configuration
 LOGGING_CONFIG = {

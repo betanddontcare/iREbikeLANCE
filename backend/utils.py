@@ -7,6 +7,7 @@ import sys
 import math
 import logging
 import json
+import multiprocessing
 import pandas as pd
 import numpy as np
 from datetime import datetime
@@ -33,7 +34,11 @@ def setup_logging():
     
     formatter = WindowsSafeFormatter(LOGGING_CONFIG['format'])
     
-    file_handler = logging.FileHandler(LOGGING_CONFIG['log_file'], mode='w', encoding='utf-8')
+    # Each server start begins a new log. The training process sets up logging again and writes to the
+    # same file, so only the server may clear it and both have to append.
+    if multiprocessing.current_process().name == 'MainProcess':
+        open(LOGGING_CONFIG['log_file'], 'w').close()
+    file_handler = logging.FileHandler(LOGGING_CONFIG['log_file'], mode='a', encoding='utf-8')
     file_handler.setFormatter(formatter)
     
     console_handler = logging.StreamHandler(sys.stdout)
@@ -105,28 +110,27 @@ def handle_env_reset(env_reset_result):
 
 def find_closest_timestamp(requested_timestamp, available_timestamps):
     """Find the closest available timestamp to the requested one."""
+    if not available_timestamps:
+        return None
     try:
-        requested_dt = pd.to_datetime(requested_timestamp)
-        available_dts = [pd.to_datetime(ts) for ts in available_timestamps]
-        
-        time_diffs = [abs((dt - requested_dt).total_seconds()) for dt in available_dts]
-        closest_idx = time_diffs.index(min(time_diffs))
-        
-        return available_timestamps[closest_idx]
+        # One vectorized parse: there are about 60,000 snapshots, too many to parse one by one per request
+        requested = np.datetime64(pd.to_datetime(requested_timestamp))
+        available = np.array(available_timestamps, dtype='datetime64[s]')
+        return available_timestamps[int(np.abs(available - requested).argmin())]
     except Exception:
-        return available_timestamps[0] if available_timestamps else None
+        return available_timestamps[0]
 
 def validate_date_range(start_date, end_date):
-    """Validate date range format and logic."""
+    """Validate date range format and logic. Both dates belong to the range."""
     try:
         start_dt = datetime.strptime(start_date, '%Y-%m-%d')
         end_dt = datetime.strptime(end_date, '%Y-%m-%d')
         
-        if start_dt >= end_dt:
-            return False, "Start date must be before end date"
+        if start_dt > end_dt:
+            return False, "Start date must not be after end date"
         
         return True, None
-    except ValueError as e:
+    except (ValueError, TypeError) as e:
         return False, f"Invalid date format: {str(e)}"
 
 def convert_max_bikes_param(max_bikes_config):
