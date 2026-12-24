@@ -18,6 +18,9 @@ Version 1.0.0 is the one described in the [SoftwareX article](https://doi.org/10
 
 ### Added
 
+- **New simulator** (`backend/simulator`): continuous time, real durations of trips, bikes next to full racks as in Warsaw, months without a reset, trucks with capacity and working hours. The cleaned Warsaw data are in one 12 MB file, so nothing has to be unpacked.
+- **Demand model** with the people who found no bike, and random days drawn from it.
+- **Validation report** (`docs/VALIDATION.md`), which also explains the anomaly of 10-11 October 2023 and separates the operator's relocations from the trips of users.
 - **Learning approaches** to choose from: all pairs of stations or candidate stations, configured reward or the gain over a day without moves, PPO or A2C with their settings, weather and forecast on or off. The method from the article is the default one.
 - **Experiments:** all finished trainings with their settings, tested on the same days and kept after a restart.
 - **Strategies to compare with:** no moves and a simple rule, with and without the forecast, next to random decisions; bikes and moves per day show the effort.

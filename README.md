@@ -85,6 +85,15 @@ These results come from the [research paper](https://www.researchgate.net/public
 
 ---
 
+## 🏙️ New Simulator
+
+`backend/simulator` is a new engine that will take over the simulation in version 2.0. It works in continuous time, for periods from an hour to a whole season, and was checked against 18 million recorded station readings: replaying the season gives every one of them back. It separates the operator's relocations from the trips of users and estimates the demand hidden by empty stations. It does not need the raw data, only `backend/data/warsaw_2023.npz` from this repository.
+
+*   [How it works and how to use it](./docs/SIMULATOR.md)
+*   [Validation against the records](./docs/VALIDATION.md)
+
+---
+
 ## 🛠 Technology Stack
 
 *   **Frontend:** React, JavaScript, Tailwind CSS, Leaflet.js, Lucide React (icons)

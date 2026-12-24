@@ -1,0 +1,2 @@
+# Only needed to draw the charts of docs/VALIDATION.md again: python -m simulator.validation
+matplotlib==3.10.3
