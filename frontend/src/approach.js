@@ -1,9 +1,20 @@
-// Settings that have to change together with the algorithm: A2C updates the policy after a few steps
-// and PPO after a longer series of them
-export const ALGORITHM_SETTINGS = {
-  PPO: () => ({ learning_rate: 0.0003, rollout_steps: 2048 }),
-  A2C: (approach) => ({ learning_rate: 0.0007, rollout_steps: 5 * approach.n_envs })
-};
+// A2C updates the policy after a few steps of every simulation and PPO after a longer series of them,
+// so other settings have to follow the algorithm and the number of simulations
+const A2C_STEPS = 5;
+
+export const withAlgorithm = (approach, algorithm) => ({
+  ...approach,
+  algorithm,
+  ...(algorithm === 'A2C'
+    ? { learning_rate: 0.0007, rollout_steps: A2C_STEPS * approach.n_envs }
+    : { learning_rate: 0.0003, rollout_steps: 2048 })
+});
+
+export const withSimulations = (approach, n_envs) => ({
+  ...approach,
+  n_envs,
+  ...(approach.algorithm === 'A2C' && { rollout_steps: A2C_STEPS * n_envs })
+});
 
 const sameSettings = (a, b) => Object.keys(b).every(name => a[name] === b[name]);
 

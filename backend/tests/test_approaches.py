@@ -56,10 +56,10 @@ class TestSettings:
         ({'gamma': 1.5}, 'gamma must be a number from 0 to 1'),
         ({'gamma': float('nan')}, 'gamma'),
         ({'learning_rate': '0.1'}, 'learning_rate'),
-        ({'n_envs': 2.5}, 'n_envs must be a whole number'),
+        ({'n_envs': 2.5}, r'n_envs \(simulations\) must be a whole number from 1 to 64'),
         ({'n_envs': True}, 'n_envs'),
         ({'use_weather': 'no'}, 'use_weather must be true or false'),
-        ({'n_envs': 64, 'rollout_steps': 100}, 'rollout_steps must be at least twice n_envs'),
+        ({'n_envs': 64, 'rollout_steps': 100}, r'\(steps per update\) must be at least twice n_envs \(simulations\)'),
         ({'learningRate': 0.1}, 'Unknown settings: learningRate'),
         ([], 'object')
     ])

@@ -255,6 +255,8 @@ test('changing the algorithm brings settings that suit it', async () => {
   fireEvent.change(await screen.findByLabelText('Algorithm'), { target: { value: 'A2C' } });
   expect(screen.getByLabelText(/Steps per Update/)).toHaveDisplayValue('5');
   expect(screen.queryByLabelText(/Batch Size/)).not.toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText(/Running side by side/), { target: { value: '4' } });
+  expect(screen.getByLabelText(/Steps per Update/)).toHaveDisplayValue('20');
 
   fireEvent.change(screen.getByLabelText('Algorithm'), { target: { value: 'PPO' } });
   expect(screen.getByLabelText(/Steps per Update/)).toHaveDisplayValue('2048');

@@ -35,6 +35,9 @@ RANGES = {
     'batch_size': (int, 2, 1000000)
 }
 
+# Names of the settings in the app, where they differ from the names in the code
+LABELS = {'n_envs': 'n_envs (simulations)', 'rollout_steps': 'rollout_steps (steps per update)'}
+
 def resolve_approach(settings=None):
     """Complete the settings with the defaults and check them. Raises ValueError with the reason."""
     if settings is not None and not isinstance(settings, dict):
@@ -54,7 +57,9 @@ def resolve_approach(settings=None):
         # In Python True and False are numbers too
         is_number = isinstance(value, (int, float)) and not isinstance(value, bool)
         if not is_number or not low <= value <= high or (kind is int and value != int(value)):
-            raise ValueError(f"{name} must be a {'whole ' if kind is int else ''}number from {low:g} to {high:g}")
+            raise ValueError(
+                f"{LABELS.get(name, name)} must be a {'whole ' if kind is int else ''}number from {low:g} to {high:g}"
+            )
         approach[name] = kind(value)
 
     for name in ('use_weather', 'use_forecast'):
@@ -62,7 +67,7 @@ def resolve_approach(settings=None):
             raise ValueError(f"{name} must be true or false")
 
     if approach['rollout_steps'] < 2 * approach['n_envs']:
-        raise ValueError("rollout_steps must be at least twice n_envs")
+        raise ValueError(f"{LABELS['rollout_steps']} must be at least twice {LABELS['n_envs']}")
 
     return approach
 

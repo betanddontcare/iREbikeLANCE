@@ -33,7 +33,7 @@ const TrainingRuns = ({ runs, presets, optimalWeights, period, testing, onTestAl
         </button>
       </div>
 
-      <div className="overflow-x-auto">
+      <div className="relative overflow-x-auto">
         <table className="w-full text-sm text-gray-700" style={{ fontVariantNumeric: 'tabular-nums' }}>
           <thead>
             <tr className="bg-gray-50 text-left">

@@ -1,7 +1,7 @@
 import React from 'react';
 import { Brain } from 'lucide-react';
 import NumberInput from './NumberInput';
-import { ALGORITHM_SETTINGS, findPreset } from '../approach';
+import { findPreset, withAlgorithm, withSimulations } from '../approach';
 
 const inputStyle = "w-full border-gray-300 rounded-md shadow-sm text-sm p-2 focus:ring-indigo-500 focus:border-indigo-500";
 
@@ -70,7 +70,7 @@ const ApproachConfiguration = ({ approach, presets, onChange, onPreset }) => {
           <Field label="Algorithm">
             <select
               value={approach.algorithm}
-              onChange={(e) => change({ algorithm: e.target.value, ...ALGORITHM_SETTINGS[e.target.value](approach) })}
+              onChange={(e) => onChange(withAlgorithm(approach, e.target.value))}
               className={inputStyle}
             >
               <option value="PPO">PPO</option>
@@ -84,7 +84,9 @@ const ApproachConfiguration = ({ approach, presets, onChange, onPreset }) => {
             {numberField('gamma', { step: 0.01, min: 0, max: 1 })}
           </Field>
           <Field label="Simulations" hint="Running side by side">
-            {numberField('n_envs', { integer: true, min: 1, max: 64 })}
+            {numberField('n_envs', {
+              integer: true, min: 1, max: 64, onChange: (value) => onChange(withSimulations(approach, value))
+            })}
           </Field>
           <Field label="Steps per Update" hint="In all simulations">
             {numberField('rollout_steps', { integer: true, min: 2 })}
