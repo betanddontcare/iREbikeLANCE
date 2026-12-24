@@ -53,7 +53,8 @@ def finished(client):
 
 def test_info(client):
     info = client.get('/api/simulator/info').get_json()
-    assert info['name'].startswith('Warsaw') and len(info['stations']) == 310 and info['has_weather']
+    assert info['name'].startswith('Warsaw') and len(info['stations']) == 310 and info['currency'] == 'PLN'
+    assert info['has_weather'] and info['has_relocations'] and info['known_bikes']
     assert set(info['stations'][0]) == {'id', 'name', 'lat', 'lon', 'racks'}
     assert info['scenario']['strategy'] == 'planner' and info['training']['algorithm'] == 'PPO'
     # The default scenario can be sent back as it is
@@ -194,6 +195,25 @@ class TestAgents:
         assert response.status_code == 400 and 'approach must be one of' in response.get_json()['error']
         assert client.delete('/api/simulator/agents/nobody').status_code == 400
         assert client.delete('/api/simulator/agents/..%2F..%2Fdata').status_code in (400, 404)
+
+
+def test_the_built_page_comes_from_the_backend(client, tmp_path, monkeypatch):
+    monkeypatch.setattr('app.PAGE_DIR', str(tmp_path))
+    missing = client.get('/')
+    assert missing.status_code == 404 and b'npm run build' in missing.data
+    (tmp_path / 'static' / 'js').mkdir(parents=True)
+    (tmp_path / 'index.html').write_text('the page')
+    (tmp_path / 'static' / 'js' / 'main.js').write_text('its code')
+    assert client.get('/').data == b'the page' and client.get('/static/js/main.js').data == b'its code'
+    (tmp_path.parent / 'secret.txt').write_text('not for the page')
+    assert client.get('/../secret.txt').status_code == 404 and client.get('/%2e%2e/secret.txt').status_code == 404
+    assert client.get('/api/nothing').status_code == 404
+
+
+def test_another_city(tmp_path, monkeypatch):
+    monkeypatch.setenv('SIMULATOR_DATA', str(tmp_path / 'nowhere.npz'))
+    with pytest.raises(ValueError, match='There is no data set'):
+        _ = api.Service().laboratory
 
 
 def test_numbers_that_json_does_not_have():

@@ -1,0 +1,17 @@
+.git
+.github
+docs
+**/node_modules
+**/__pycache__
+**/.pytest_cache
+**/venv
+**/.venv
+frontend/build
+backend/app.log
+# Raw data; docker-compose.yml shares the folder with them
+backend/data/*.zip
+backend/data/*.json
+backend/data/*.geojson
+backend/data/*.csv
+backend/data/snapshots_json_data
+backend/data/trained_models

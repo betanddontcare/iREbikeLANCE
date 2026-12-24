@@ -1,0 +1,21 @@
+cff-version: 1.2.0
+message: "Please cite the article and give the version of the software, because the results depend on it."
+title: iREbikeLANCE
+type: software
+license: MIT
+repository-code: "https://github.com/betanddontcare/iREbikeLANCE"
+authors:
+  - family-names: Betkier
+    given-names: Igor
+    affiliation: Military University of Technology, Warsaw, Poland
+preferred-citation:
+  type: article
+  title: "iREbikeLANCE: Reinforcement learning agent for optimal bike-sharing distribution powered by historical usage data"
+  authors:
+    - family-names: Betkier
+      given-names: Igor
+  journal: SoftwareX
+  volume: 32
+  start: 102387
+  year: 2025
+  doi: 10.1016/j.softx.2025.102387

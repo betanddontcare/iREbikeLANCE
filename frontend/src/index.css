@@ -7,6 +7,10 @@
   filter: grayscale(1) contrast(0.85) brightness(1.1);
 }
 
+.simulator-map.leaflet-container {
+  background: #eef1f4;
+}
+
 .simulator-map.is-placing {
   cursor: crosshair;
 }

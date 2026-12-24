@@ -15,7 +15,7 @@ from datetime import datetime, timedelta
 from queue import Empty
 
 import pandas as pd
-from flask import Flask, request, jsonify, send_file
+from flask import Flask, abort, request, jsonify, send_file, send_from_directory
 from flask_cors import CORS
 
 # Import our modules
@@ -36,7 +36,7 @@ from training import train_with_distance_awareness_with_debug
 from simulator.api import blueprint as simulator_api
 
 # Initialize Flask app
-app = Flask(__name__)
+app = Flask(__name__, static_folder=None)  # /static belongs to the built page, see get_page
 CORS(app, origins=CORS_ORIGINS, expose_headers=['Content-Disposition'])
 app.register_blueprint(simulator_api)
 
@@ -1063,6 +1063,18 @@ def download_model():
     except Exception as e:
         logger.error(f"Error downloading model: {e}")
         return jsonify({'error': f'Download failed: {str(e)}'}), 500
+
+# The built page (npm run build), when there is one: then the whole application works at one address
+PAGE_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'frontend', 'build')
+
+
+@app.route('/', defaults={'path': 'index.html'})
+@app.route('/<path:path>')
+def get_page(path):
+    if not os.path.exists(os.path.join(PAGE_DIR, 'index.html')):
+        abort(404, "Build the page with 'npm run build' in the frontend folder, or open the one started with 'npm start'")
+    return send_from_directory(PAGE_DIR, path)
+
 
 if __name__ == '__main__':
     logger.info("Starting Flask application...")

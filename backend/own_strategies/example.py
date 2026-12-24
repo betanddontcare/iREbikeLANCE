@@ -11,6 +11,7 @@ from simulator.strategies import Strategy, planned_changes
 class NearestNeed(Strategy):
     """Takes bikes from the nearest station with many of them to the nearest station that will soon have none."""
 
+    name = 'Nearest need'
     many, few, load = 12, 2, 6
 
     def decide(self, simulation, truck):

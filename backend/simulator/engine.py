@@ -9,7 +9,6 @@ and trips fit together.
 
 from collections import namedtuple
 
-import numpy as np
 from numba import njit
 
 # What happened to a request

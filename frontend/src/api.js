@@ -1,5 +1,5 @@
-// Empty when the page comes from the backend itself, as in the Docker image
-export const API_URL = process.env.REACT_APP_API_URL ?? 'http://localhost:5000';
+// The page started with "npm start" has its own address (port 3000); otherwise it comes from the backend itself
+export const API_URL = process.env.REACT_APP_API_URL ?? (window.location.port === '3000' ? 'http://localhost:5000' : '');
 
 // Reason of a failed request: the backend sends a short error and often a longer message
 const errorFrom = async (response) => {

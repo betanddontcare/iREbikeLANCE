@@ -11,8 +11,8 @@ Whenever a truck is free, the agent decides what it does next. There are two app
 
 import io
 import json
-import multiprocessing
 import os
+import sys
 import threading
 import time
 from dataclasses import asdict, dataclass
@@ -204,7 +204,7 @@ class TruckEnv(gym.Env):
 
     def _account(self):
         """Time, trips lost so far, kilometres and bikes so far, and the losses expected later."""
-        state, trucks = self.simulation.state, self.simulation.trucks
+        state = self.simulation.state
         outcome = state.outcome[:state.counters[engine.REQUEST]]
         lost = ((outcome == engine.NO_BIKE) | (outcome == engine.NO_WORKING_BIKE)).sum()
         log = state.truck_log[:state.counters[engine.TRUCK_LOG]]
@@ -449,8 +449,8 @@ def train(dataset, training, report=None, parts=20):
             ))
         return environment
 
-    # Processes share the data only where they can be copied; elsewhere the simulations run one after another
-    parallel = training.n_envs > 1 and (os.cpu_count() or 1) > 1 and 'fork' in multiprocessing.get_all_start_methods()
+    # Copied processes share the data. This is safe only on Linux; elsewhere the simulations run one after another
+    parallel = training.n_envs > 1 and (os.cpu_count() or 1) > 1 and sys.platform.startswith('linux')
     environments = [create(number) for number in range(training.n_envs)]
     env = SubprocVecEnv(environments, start_method='fork') if parallel else DummyVecEnv(environments)
     try:
