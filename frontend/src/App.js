@@ -1,6 +1,156 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Play, Download, BarChart3, Settings, MapPin, Brain, Zap, Database, Cloud, Clock, AlertCircle, CheckCircle, Loader, X, CalendarDays, PauseCircle, TrendingUp, Sliders, RefreshCw } from 'lucide-react';
 
+const API_URL = 'http://localhost:5000';
+
+// Number field that keeps the typed text while it is being edited, so that "-", "0." or an empty field
+// are possible on the way to a number. Only complete numbers reach the application state.
+const NumberInput = ({ value, onChange, integer = false, ...inputProps }) => {
+  const [draft, setDraft] = useState(null); // null when the field is not being edited
+
+  const handleChange = (e) => {
+    setDraft(e.target.value);
+    const number = integer ? parseInt(e.target.value, 10) : parseFloat(e.target.value);
+    if (Number.isFinite(number)) onChange(number);
+  };
+
+  return (
+    <input
+      type="number"
+      {...inputProps}
+      value={draft ?? value}
+      onChange={handleChange}
+      onBlur={() => setDraft(null)}
+    />
+  );
+};
+
+const createBikeIcon = (station) => {
+  const bikes = typeof station.bikes === 'number' ? Math.max(0, station.bikes) : 0;
+  const capacity = typeof station.capacity === 'number' && station.capacity > 0 ? station.capacity : 20;
+  const fillRatio = Math.min(1, bikes / capacity);
+  let color = '#10b981'; // Green
+  if (fillRatio < 0.2) color = '#ef4444'; // Red
+  else if (fillRatio > 0.8) color = '#f59e0b'; // Orange
+  const minSize = 16;
+  const maxSize = 42;
+  const maxCapacityForScaling = 50;
+
+  const size = Math.round(
+    minSize + (Math.min(capacity, maxCapacityForScaling) / maxCapacityForScaling) * (maxSize - minSize)
+  );
+  return window.L.divIcon({
+      html: `<div style="width:${size}px; height:${size}px; background-color:${color}; border:2px solid white; border-radius:50%; display:flex; align-items:center; justify-content:center; color:white; font-weight:bold; font-size:${size > 20 ? '12px' : '10px'}; box-shadow:0 2px 4px rgba(0,0,0,0.3); cursor:pointer;">${bikes}</div>`,
+      className: 'custom-bike-icon',
+      iconSize: [size, size],
+      iconAnchor: [size / 2, size / 2]
+  });
+};
+
+// Defined outside the app component: a component created during rendering is a new one every time,
+// so React would rebuild the whole map after each change in the app
+const LeafletWarsawMap = ({ stations, onStationClick }) => {
+  const mapRef = useRef(null);
+  const [leafletMap, setLeafletMap] = useState(null);
+  const [markersLayer, setMarkersLayer] = useState(null);
+  const hasFittedBounds = useRef(false);
+
+  useEffect(() => {
+    let isMounted = true;
+    let mapInstance = null;
+
+    const initMap = async () => {
+        if (!document.getElementById('leaflet-css')) {
+            const link = document.createElement('link');
+            link.id = 'leaflet-css';
+            link.rel = 'stylesheet';
+            link.href = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css';
+            link.integrity = 'sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=';
+            link.crossOrigin = '';
+            document.head.appendChild(link);
+        }
+
+        if (!window.L) {
+            const script = document.createElement('script');
+            script.src = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js';
+            script.integrity = 'sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=';
+            script.crossOrigin = '';
+            await new Promise(resolve => { script.onload = resolve; document.head.appendChild(script); });
+        }
+
+        if (!isMounted) return;
+        mapInstance = window.L.map(mapRef.current, {
+            center: [52.2297, 21.0122], // Warsaw
+            zoom: 12,
+        });
+        window.L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+            attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
+        }).addTo(mapInstance);
+        hasFittedBounds.current = false;
+        setLeafletMap(mapInstance);
+        setMarkersLayer(window.L.layerGroup().addTo(mapInstance));
+    };
+    initMap();
+
+    return () => {
+      isMounted = false;
+      if (mapInstance) mapInstance.remove();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!leafletMap || !markersLayer) return;
+    
+    markersLayer.clearLayers();
+    const validCoords = [];
+
+    stations.forEach(station => {
+        if (typeof station.lat !== 'number' || typeof station.lng !== 'number' ||
+            Math.abs(station.lat) > 90 || Math.abs(station.lng) > 180) {
+          console.warn(`Invalid coordinates for station ${station.id}:`, station);
+          return;
+        }
+
+        const popupContent = `
+          <div style="min-width: 250px;">
+            <h4 style="margin: 0 0 8px 0; color: #1f2937; font-size: 16px;">${station.name || 'Station ' + station.id}</h4>
+            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px; font-size: 12px;">
+              <div><strong>ID:</strong> ${station.id}</div>
+              <div><strong>Bikes:</strong> ${station.bikes || 0}/${station.capacity || 'N/A'}</div>
+              <div><strong>Fill Rate:</strong> ${((station.bikes / station.capacity * 100) || 0).toFixed(0)}%</div>
+              <div><strong>Population (100m<sup>2</sup>):</strong> ${Math.round(station.population || 0)}</div>
+            </div>
+            ${station.poi_distances ? `
+              <div style="margin-top: 8px; padding-top: 8px; border-top: 1px solid #e5e7eb;">
+                <div style="font-size: 11px; color: #6b7280;">
+                  <div><strong>Distance to POIs:</strong></div>
+                  <div>City Center: ${(station.poi_distances.city_center || 0).toFixed(1)}km</div>
+                  <div>Metro: ${(station.poi_distances.metro || 0).toFixed(1)}km</div>
+                  <div>University: ${(station.poi_distances.university || 0).toFixed(1)}km</div>
+                  <div>Shopping: ${(station.poi_distances.mall || 0).toFixed(1)}km</div>
+                </div>
+              </div>
+            ` : ''}
+          </div>
+        `;
+        
+        window.L.marker([station.lat, station.lng], { icon: createBikeIcon(station) })
+            .bindPopup(popupContent, { maxWidth: 300 })
+            .on('click', () => onStationClick(station))
+            .addTo(markersLayer);
+        validCoords.push([station.lat, station.lng]);
+    });
+
+    // Show all stations once; after that the view belongs to the user
+    if (validCoords.length > 0 && !hasFittedBounds.current) {
+        leafletMap.fitBounds(validCoords, { padding: [40, 40], maxZoom: 15 });
+        hasFittedBounds.current = true;
+    }
+  }, [leafletMap, markersLayer, stations, onStationClick]);
+
+  return <div ref={mapRef} className="w-full h-[500px] md:h-[600px] rounded-lg shadow-lg border border-gray-200 relative" style={{ zIndex: 1, position: 'relative' }}/>
+};
+
 const BikeRebalancingApp = () => {
   // State management
   const [selectedStation, setSelectedStation] = useState(null);
@@ -11,7 +161,6 @@ const BikeRebalancingApp = () => {
   const [selectedTime, setSelectedTime] = useState('09:00');
   const [availableSnapshots, setAvailableSnapshots] = useState([]);
   const [snapshotResponseInfo, setSnapshotResponseInfo] = useState(null);
-  const logsContainerRef = useRef(null);
   const [timestampInfo, setTimestampInfo] = useState(null);
   
   const [trainingDateRange, setTrainingDateRange] = useState({ 
@@ -28,6 +177,7 @@ const BikeRebalancingApp = () => {
   const [backendLoading, setBackendLoading] = useState(true);
 
   const [modelComparison, setModelComparison] = useState(null);
+  const [testedPeriod, setTestedPeriod] = useState(null);
   const [isComparing, setIsComparing] = useState(false);
   const [showComparison, setShowComparison] = useState(false);
 
@@ -68,9 +218,12 @@ const BikeRebalancingApp = () => {
   const [trainingCharts, setTrainingCharts] = useState(null);
   const [modelPath, setModelPath] = useState(null);
   const [canCancelTraining, setCanCancelTraining] = useState(false);
-
-  // Store previous stations to prevent map refresh during training
-  const [cachedStations, setCachedStations] = useState([]);
+  const [trainingError, setTrainingError] = useState(null);
+  const [connectionLost, setConnectionLost] = useState(false);
+  
+  // Training log lines received from the backend and how many of them were removed with "Clear"
+  const receivedLogCount = useRef(0);
+  const clearedLogCount = useRef(0);
 
   // FIXED: Navigate snapshot properly updates map
   const navigateSnapshot = (direction) => {
@@ -100,167 +253,12 @@ const BikeRebalancingApp = () => {
     console.log(`Navigation: ${direction} -> ${newTimestamp}`);
   };
 
-  // LeafletWarsawMap component with fixes
-  const LeafletWarsawMap = ({ stations = [], selectedStation, onStationClick }) => {
-    const mapRef = useRef(null);
-    const [leafletMap, setLeafletMap] = useState(null);
-    const [markersLayer, setMarkersLayer] = useState(null);
-    const mapInstanceRef = useRef(null);
-
-    const safeStations = Array.isArray(stations) ? stations : [];
-
-    useEffect(() => {
-      const initMap = async () => {
-          if (!mapRef.current || mapInstanceRef.current) return;
-          
-          if (!document.getElementById('leaflet-css')) {
-              const link = document.createElement('link');
-              link.id = 'leaflet-css';
-              link.rel = 'stylesheet';
-              link.href = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css';
-              link.integrity = 'sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=';
-              link.crossOrigin = '';
-              document.head.appendChild(link);
-          }
-
-          if (!window.L) {
-              const script = document.createElement('script');
-              script.src = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js';
-              script.integrity = 'sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=';
-              script.crossOrigin = '';
-              await new Promise(resolve => { script.onload = resolve; document.head.appendChild(script); });
-          }
-
-          if (window.L && mapRef.current && !mapRef.current._leaflet_id) {
-              const mapInstance = window.L.map(mapRef.current, {
-                  center: [52.2297, 21.0122], // Warsaw
-                  zoom: 12,
-              });
-              window.L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-                  attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
-              }).addTo(mapInstance);
-              mapInstanceRef.current = mapInstance;
-              setLeafletMap(mapInstance);
-              const layerGroup = window.L.layerGroup().addTo(mapInstance);
-              setMarkersLayer(layerGroup);
-          }
-      };
-      initMap();
-    }, []);
-
-    const createBikeIcon = (station) => {
-      if (!window.L || !station) return null;
-      const bikes = typeof station.bikes === 'number' ? Math.max(0, station.bikes) : 0;
-      const capacity = typeof station.capacity === 'number' && station.capacity > 0 ? station.capacity : 20;
-      const fillRatio = capacity > 0 ? Math.min(1, bikes / capacity) : 0;
-      let color = '#10b981'; // Green
-      if (fillRatio < 0.2) color = '#ef4444'; // Red
-      else if (fillRatio > 0.8) color = '#f59e0b'; // Orange
-      const minSize = 16;
-      const maxSize = 42;
-      const maxCapacityForScaling = 50;
-
-      const size = Math.round(
-        minSize + (Math.min(capacity, maxCapacityForScaling) / maxCapacityForScaling) * (maxSize - minSize)
-      );
-      return window.L.divIcon({
-          html: `<div style="width:${size}px; height:${size}px; background-color:${color}; border:2px solid white; border-radius:50%; display:flex; align-items:center; justify-content:center; color:white; font-weight:bold; font-size:${size > 20 ? '12px' : '10px'}; box-shadow:0 2px 4px rgba(0,0,0,0.3); cursor:pointer;">${bikes}</div>`,
-          className: 'custom-bike-icon',
-          iconSize: [size, size],
-          iconAnchor: [size / 2, size / 2]
-      });
-    };
-
-    useEffect(() => {
-      if (!leafletMap || !markersLayer || !window.L || !mapInstanceRef.current) return;
-      
-      console.log(`Updating map with ${safeStations.length} stations`);
-      markersLayer.clearLayers();
-
-      if (!safeStations.length) {
-          return;
-      }
-
-      const stationMarkers = [];
-      let validCoords = [];
-      let invalidStations = 0;
-
-      safeStations.forEach(station => {
-          if (station && 
-          typeof station.lat === 'number' && typeof station.lng === 'number' && 
-          !isNaN(station.lat) && !isNaN(station.lng) &&
-          station.lat >= -90 && station.lat <= 90 &&
-          station.lng >= -180 && station.lng <= 180) {
-              const icon = createBikeIcon(station);
-              if (!icon) return;
-              
-              const popupContent = `
-                <div style="min-width: 250px;">
-                  <h4 style="margin: 0 0 8px 0; color: #1f2937; font-size: 16px;">${station.name || 'Station ' + station.id}</h4>
-                  <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px; font-size: 12px;">
-                    <div><strong>ID:</strong> ${station.id}</div>
-                    <div><strong>Bikes:</strong> ${station.bikes || 0}/${station.capacity || 'N/A'}</div>
-                    <div><strong>Fill Rate:</strong> ${((station.bikes / station.capacity * 100) || 0).toFixed(0)}%</div>
-                    <div><strong>Population (100m<sup>2</sup>):</strong> ${Math.round(station.population || 0)}</div>
-                  </div>
-                  ${station.poi_distances ? `
-                    <div style="margin-top: 8px; padding-top: 8px; border-top: 1px solid #e5e7eb;">
-                      <div style="font-size: 11px; color: #6b7280;">
-                        <div><strong>Distance to POIs:</strong></div>
-                        <div>City Center: ${(station.poi_distances.city_center || 0).toFixed(1)}km</div>
-                        <div>Metro: ${(station.poi_distances.metro || 0).toFixed(1)}km</div>
-                        <div>University: ${(station.poi_distances.university || 0).toFixed(1)}km</div>
-                        <div>Shopping: ${(station.poi_distances.mall || 0).toFixed(1)}km</div>
-                      </div>
-                    </div>
-                  ` : ''}
-                </div>
-              `;
-              
-              const marker = window.L.marker([station.lat, station.lng], { icon })
-                  .bindPopup(popupContent, { maxWidth: 300 })
-                  .on('click', () => {
-                    // Prevent map refresh on click
-                    onStationClick(station);
-                  });
-              stationMarkers.push(marker);
-              validCoords.push([station.lat, station.lng]);
-          } else {
-            invalidStations++;
-            console.warn(`Invalid coordinates for station ${station?.id}:`, station);
-          }
-      });
-
-      console.log(`Created ${stationMarkers.length} valid markers, ${invalidStations} invalid stations`);
-      
-      stationMarkers.forEach(m => markersLayer.addLayer(m));
-
-      // Only fit bounds on initial load or significant change
-      if (validCoords.length > 0 && !isTraining) {
-          try {
-              const currentBounds = leafletMap.getBounds();
-              const newBounds = window.L.latLngBounds(validCoords);
-              
-              // Only fit if bounds changed significantly
-              if (!currentBounds.contains(newBounds) || !newBounds.contains(currentBounds)) {
-                  leafletMap.fitBounds(validCoords, { padding: [40, 40], maxZoom: 15 });
-              }
-          } catch (e) {
-              console.error("Error fitting bounds:", e);
-          }
-      }
-
-    }, [leafletMap, markersLayer, safeStations, onStationClick, isTraining]);
-
-    return <div ref={mapRef} className="w-full h-[500px] md:h-[600px] rounded-lg shadow-lg border border-gray-200 relative" style={{ zIndex: 1, position: 'relative' }}/>
-  };
-
   // Backend status check
   useEffect(() => {
     let isMounted = true;
     const checkBackendStatus = async () => {
       try {
-        const response = await fetch('http://localhost:5000/api/data_info');
+        const response = await fetch(`${API_URL}/api/data_info`);
         if (response.ok && isMounted) {
           const info = await response.json(); 
           setDataInfo(info);
@@ -331,7 +329,7 @@ const BikeRebalancingApp = () => {
     const fetchAvailableTimestamps = async () => {
       if (backendLoading || !dataInfo.static_data_loaded || !isMounted) return;
       try {
-        const response = await fetch('http://localhost:5000/api/available_timestamps');
+        const response = await fetch(`${API_URL}/api/available_timestamps`);
         if (response.ok && isMounted) {
           const timestampsData = await response.json();
           const formattedSnapshots = timestampsData.map(item => ({ timestamp: item.timestamp }));
@@ -371,27 +369,13 @@ const BikeRebalancingApp = () => {
     const fetchWeatherForTimestamp = async () => {
       if (!selectedDateTime || backendLoading || !dataInfo.static_data_loaded || !isMounted) return;
       try {
-        const weatherResponse = await fetch('http://localhost:5000/api/weather');
-        if (weatherResponse.ok && isMounted) { 
-          const data = await weatherResponse.json(); 
-          
-          // Find closest weather record to selected timestamp
-          if (data.length > 0) {
-            const targetTime = new Date(selectedDateTime).getTime();
-            let closestWeather = data[0];
-            let minDiff = Math.abs(new Date(data[0].timestamp).getTime() - targetTime);
-            
-            for (let weather of data) {
-              const diff = Math.abs(new Date(weather.timestamp).getTime() - targetTime);
-              if (diff < minDiff) {
-                minDiff = diff;
-                closestWeather = weather;
-              }
-            }
-            setCurrentWeather(closestWeather);
-          }
+        const weatherResponse = await fetch(`${API_URL}/api/weather?timestamp=${encodeURIComponent(selectedDateTime)}`);
+        if (weatherResponse.ok) { 
+          const [closestWeather] = await weatherResponse.json(); 
+          if (isMounted) setCurrentWeather(closestWeather || null);
         } else if (isMounted) { 
           console.error("Failed to fetch weather data", weatherResponse.status); 
+          setCurrentWeather(null);
         }
       } catch (error) { 
         if (isMounted) console.error('❌ Error fetching weather data:', error); 
@@ -401,7 +385,7 @@ const BikeRebalancingApp = () => {
     return () => { isMounted = false; };
   }, [selectedDateTime, backendLoading, dataInfo.static_data_loaded]);
 
-  // FIXED: Fetch stations with training check
+  // Fetch stations for the selected snapshot
   useEffect(() => {
     let isMounted = true;
     const fetchStationsForSnapshot = async () => {
@@ -414,22 +398,15 @@ const BikeRebalancingApp = () => {
         return;
       }
       
-      // Skip fetching during training
-      if (isTraining) {
-        console.log('Skipping station fetch during training');
-        return;
-      }
-      
       try {
         console.log(`Fetching stations for timestamp: ${selectedDateTime}`);
-        const stationsResponse = await fetch(`http://localhost:5000/api/stations?timestamp=${encodeURIComponent(selectedDateTime)}`);
+        const stationsResponse = await fetch(`${API_URL}/api/stations?timestamp=${encodeURIComponent(selectedDateTime)}`);
         if (stationsResponse.ok && isMounted) {
           const data = await stationsResponse.json();
           console.log('Stations API response:', data);
           
           if (data.stations) { 
             setStations(data.stations);
-            setCachedStations(data.stations); // Cache for use during training
             setSnapshotResponseInfo({ 
               requested_timestamp: data.requested_timestamp, 
               loaded_timestamp: data.loaded_timestamp, 
@@ -445,7 +422,6 @@ const BikeRebalancingApp = () => {
             
           } else {
             setStations(Array.isArray(data) ? data : []); 
-            setCachedStations(Array.isArray(data) ? data : []);
             setSnapshotResponseInfo(data.message ? { message: data.message } : null);
           }
         } else if (isMounted) { 
@@ -467,90 +443,83 @@ const BikeRebalancingApp = () => {
     };
     fetchStationsForSnapshot();
     return () => { isMounted = false; };
-  }, [selectedDateTime, backendLoading, dataInfo.static_data_loaded, isTraining]);
+  }, [selectedDateTime, backendLoading, dataInfo.static_data_loaded]);
 
-  // IMPROVED: Enhanced training status monitoring
-  useEffect(() => {
-    let intervalId;
-    if (isTraining) {
-      setCanCancelTraining(true);
-      intervalId = setInterval(async () => {
-        try {
-          const response = await fetch('http://localhost:5000/api/training/status');
-          if (!response.ok) { 
-            console.error('Error fetching training status:', response.status, response.statusText); 
-            return; 
-          }
-          const status = await response.json();
-          setTrainingProgress(status.progress || 0);
-          
-          if (status.logs && Array.isArray(status.logs)) {
-            setTrainingLogs(prevLogs => {
-              const existingLogsSet = new Set(prevLogs);
-              const newLogs = status.logs.filter(log => !existingLogsSet.has(log));
-              
-              if (newLogs.length > 0) {
-                const updatedLogs = [...prevLogs, ...newLogs].slice(-100);
-                
-                setTimeout(() => {
-                  if (logsContainerRef.current) {
-                    logsContainerRef.current.scrollTop = logsContainerRef.current.scrollHeight;
-                  }
-                }, 100);
-                
-                return updatedLogs;
-              }
-              return prevLogs;
-            });
-          }
-          
-          if (status.metrics && typeof status.metrics === 'object') { 
-            setTrainingMetrics(prev => ({
-              timestep: status.metrics.timestep || prev.timestep || 0,
-              episodes: status.metrics.episodes || prev.episodes || 0,
-              ep_rew_mean: status.metrics.ep_rew_mean !== undefined ? status.metrics.ep_rew_mean : prev.ep_rew_mean,
-              learning_rate: status.metrics.learning_rate || prev.learning_rate || 0.0003,
-              loss: status.metrics.loss || prev.loss,
-              elapsed_time: status.metrics.elapsed_time || prev.elapsed_time || 0
-            })); 
-          }
-          
-          // IMPROVED: Better training charts handling
-          if (status.training_metrics && typeof status.training_metrics === 'object' && status.has_valid_metrics) {
-            console.log('Received training metrics:', status.training_metrics);
-            setTrainingCharts(status.training_metrics);
-          }
-          
-          if (!status.isTraining) {
-            clearInterval(intervalId);
-            setIsTraining(false);
-            setCanCancelTraining(false);
-            if (status.results) {
-              setTrainingResults(status.results);
-              setModelPath(status.results.model_path || null);
-              // Store training charts from results
-              if (status.results.training_metrics) {
-                setTrainingCharts(status.results.training_metrics);
-              }
-            } else {
-              if (status.logs && status.logs.some(log => log.toLowerCase().includes("error") || log.toLowerCase().includes("failed"))) {
-                  setTrainingProgress(0);
-              }
-              console.log("Training ended without full results. Status:", status.status, "Message:", status.message);
-            }
-          }
-        } catch (error) { 
-          console.error('Error fetching training status:', error); 
-        }
-      }, 2000);
-    } else {
-      setCanCancelTraining(false);
+  // Show the training state reported by the backend
+  const applyTrainingStatus = (status) => {
+    setTrainingProgress(status.progress || 0);
+    
+    // The backend sends the whole log each time: leave out the cleared lines and show the latest 100
+    receivedLogCount.current = status.logs.length;
+    setTrainingLogs(status.logs.slice(clearedLogCount.current).slice(-100));
+    
+    setTrainingMetrics(prev => ({ ...prev, ...status.metrics }));
+    
+    if (status.has_valid_metrics) {
+      setTrainingCharts(status.training_metrics);
     }
-    return () => { if (intervalId) clearInterval(intervalId); };
+    if (status.status === 'completed') {
+      setTrainingResults(status.results);
+      setModelPath(status.results.model_path || null);
+    }
+    if (status.status === 'failed') {
+      setTrainingError(status.error);
+    }
+  };
+
+  // After a page reload, return to the training that the backend is running or has finished
+  useEffect(() => {
+    if (backendLoading || !dataInfo.static_data_loaded) return;
+    let isMounted = true;
+    const restoreTraining = async () => {
+      try {
+        const response = await fetch(`${API_URL}/api/training/status`);
+        const status = await response.json();
+        if (response.ok && isMounted) {
+          applyTrainingStatus(status);
+          setIsTraining(status.isTraining);
+        }
+      } catch (error) {
+        console.error('Error fetching training status:', error);
+      }
+    };
+    restoreTraining();
+    return () => { isMounted = false; };
+  }, [backendLoading, dataInfo.static_data_loaded]);
+
+  // Follow the training while it runs
+  useEffect(() => {
+    setCanCancelTraining(isTraining);
+    if (!isTraining) return;
+    
+    let failedPolls = 0;
+    const intervalId = setInterval(async () => {
+      try {
+        const response = await fetch(`${API_URL}/api/training/status`);
+        if (!response.ok) throw new Error(`Server error: ${response.status}`);
+        const status = await response.json();
+        failedPolls = 0;
+        setConnectionLost(false);
+        applyTrainingStatus(status);
+        
+        if (!status.isTraining) {
+          setIsTraining(false);
+          if (status.status === 'idle') {
+            setTrainingError('The backend was restarted, so this training was lost.');
+          }
+        }
+      } catch (error) { 
+        console.error('Error fetching training status:', error); 
+        failedPolls += 1;
+        if (failedPolls >= 3) setConnectionLost(true);
+      }
+    }, 2000);
+    return () => clearInterval(intervalId);
   }, [isTraining]);
 
-  // Helper functions and components
-  const LoadingScreen = () => (
+  // Panels are plain functions called while rendering, not components: a component defined here would
+  // be a new one after every change, and React would rebuild its inputs, which then lose focus
+  const renderLoadingScreen = () => (
     <div className="min-h-screen bg-gray-50 flex items-center justify-center">
       <div className="text-center p-4">
         <Loader className="h-16 w-16 text-blue-600 mx-auto mb-6 animate-spin" />
@@ -576,7 +545,7 @@ const BikeRebalancingApp = () => {
   );
 
   // IMPROVED: Enhanced DataSelectionPanel moved under map with navigation
-  const HistoricSnapshotsPanel = () => (
+  const renderHistoricSnapshotsPanel = () => (
     <div className="bg-white rounded-lg shadow p-6">
       <div className="flex items-center justify-between mb-4">
         <h3 className="text-lg font-semibold flex items-center">
@@ -696,6 +665,9 @@ const BikeRebalancingApp = () => {
     setIsTraining(true);
     setTrainingProgress(0);
     setTrainingResults(null);
+    setTrainingError(null);
+    setConnectionLost(false);
+    clearedLogCount.current = 0;
     setTrainingLogs([`[${new Date().toLocaleTimeString()}] Training process initiated with custom reward weights...`]);
     setTrainingMetrics({ timestep: 0, episodes: 0, loss: null, learning_rate: null, ep_rew_mean: null, elapsed_time: 0 });
     setTrainingCharts(null);
@@ -711,7 +683,7 @@ const BikeRebalancingApp = () => {
     console.log("Starting training with config payload:", configPayload);
 
     try {
-      const response = await fetch('http://localhost:5000/api/train', {
+      const response = await fetch(`${API_URL}/api/train`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(configPayload),
@@ -719,7 +691,7 @@ const BikeRebalancingApp = () => {
 
       if (!response.ok) {
         const errorResult = await response.json().catch(() => ({ error: `Server error: ${response.status}` }));
-        throw new Error(errorResult.error || `Training request failed with status ${response.status}`);
+        throw new Error([errorResult.error, errorResult.message].filter(Boolean).join('. '));
       }
       
       const result = await response.json();
@@ -742,7 +714,7 @@ const BikeRebalancingApp = () => {
     console.log("Attempting to cancel training...");
     setTrainingLogs(prev => [...prev, `[${new Date().toLocaleTimeString()}] Sending cancellation request...`]);
     try {
-      const response = await fetch('http://localhost:5000/api/training/cancel', { method: 'POST' });
+      const response = await fetch(`${API_URL}/api/training/cancel`, { method: 'POST' });
       if (response.ok) {
         const data = await response.json();
         alert(data.message || 'Training cancellation requested successfully.');
@@ -767,7 +739,7 @@ const BikeRebalancingApp = () => {
     console.log("Attempting to download model from path:", modelPath);
     setTrainingLogs(prev => [...prev, `[${new Date().toLocaleTimeString()}] Preparing model download...`]);
     try {
-      const response = await fetch(`http://localhost:5000/api/model/download?path=${encodeURIComponent(modelPath)}`);
+      const response = await fetch(`${API_URL}/api/model/download?path=${encodeURIComponent(modelPath)}`);
       if (response.ok) {
         const blob = await response.blob();
         const url = window.URL.createObjectURL(blob);
@@ -816,7 +788,7 @@ const BikeRebalancingApp = () => {
     setTrainingLogs(prev => [...prev, `[${new Date().toLocaleTimeString()}] Reset to optimal reward weights from research paper`]);
   };
 
-  const RewardWeightsConfiguration = () => (
+  const renderRewardWeightsConfiguration = () => (
     <div className="bg-white rounded-lg shadow p-6">
       <div className="flex items-center justify-between mb-4">
         <h3 className="text-lg font-semibold flex items-center">
@@ -850,14 +822,10 @@ const BikeRebalancingApp = () => {
               {label}
               <span className="text-xs text-gray-500 block">{desc}</span>
             </label>
-            <input
-              type="number"
+            <NumberInput
               step="0.001"
               value={rewardWeights[key]}
-              onChange={(e) => setRewardWeights(prev => ({
-                ...prev,
-                [key]: parseFloat(e.target.value) || 0
-              }))}
+              onChange={(value) => setRewardWeights(prev => ({ ...prev, [key]: value }))}
               className="w-full border-gray-300 rounded-md shadow-sm text-sm p-2 focus:ring-purple-500 focus:border-purple-500"
             />
           </div>
@@ -876,7 +844,7 @@ const BikeRebalancingApp = () => {
     </div>
   );
   
-  const TrainingConfiguration = () => (
+  const renderTrainingConfiguration = () => (
     <div className="bg-white rounded-lg shadow p-6">
       <h3 className="text-lg font-semibold mb-4 flex items-center">
         <Settings className="h-5 w-5 mr-2 text-blue-600" />
@@ -885,10 +853,10 @@ const BikeRebalancingApp = () => {
       <div className="space-y-4">
         <div>
           <label className="block text-sm font-medium mb-1">Number of Stations</label>
-          <input 
-            type="number" 
+          <NumberInput 
+            integer
             value={trainingConfig.numStations} 
-            onChange={(e) => setTrainingConfig({...trainingConfig, numStations: parseInt(e.target.value)})} 
+            onChange={(value) => setTrainingConfig({...trainingConfig, numStations: value})} 
             className="w-full border-gray-300 rounded-md shadow-sm text-sm p-2" 
             min="10" 
             max="310"
@@ -921,10 +889,10 @@ const BikeRebalancingApp = () => {
         
         <div>
           <label className="block text-sm font-medium mb-1">Training Steps</label>
-          <input 
-            type="number" 
+          <NumberInput 
+            integer
             value={trainingConfig.steps} 
-            onChange={(e) => setTrainingConfig({...trainingConfig, steps: parseInt(e.target.value)})} 
+            onChange={(value) => setTrainingConfig({...trainingConfig, steps: value})} 
             className="w-full border-gray-300 rounded-md shadow-sm text-sm p-2" 
             min="10000" 
             step="10000"
@@ -949,10 +917,10 @@ const BikeRebalancingApp = () => {
         
         <div>
           <label className="block text-sm font-medium mb-1">Random Seed</label>
-          <input 
-            type="number" 
+          <NumberInput 
+            integer
             value={trainingConfig.seed} 
-            onChange={(e) => setTrainingConfig({...trainingConfig, seed: parseInt(e.target.value) || 42})} 
+            onChange={(value) => setTrainingConfig({...trainingConfig, seed: value})} 
             className="w-full border-gray-300 rounded-md shadow-sm text-sm p-2"
           />
         </div>
@@ -964,7 +932,7 @@ const BikeRebalancingApp = () => {
             <div>• {trainingConfig.maxBikes === 'all' ? 'All' : trainingConfig.maxBikes} bikes will be used</div>
             <div>• Training for {trainingConfig.steps.toLocaleString()} steps</div>
             <div>• Training period: {trainingDateRange.start} to {trainingDateRange.end}</div>
-            <div>• Test period: 2023-11-16 to 2023-11-22</div>
+            <div>• Test period: {testingDateRange.start} to {testingDateRange.end}</div>
             <div>• Success metric: Trip completion rate optimization</div>
           </div>
         </div>
@@ -997,7 +965,21 @@ const BikeRebalancingApp = () => {
           )}
         </div>
         
-        {isTraining && (
+        {isTraining && connectionLost && (
+          <div className="p-3 bg-yellow-50 rounded-lg border border-yellow-200 text-sm text-yellow-800 flex items-start">
+            <AlertCircle className="h-5 w-5 mr-2 flex-shrink-0" />
+            <span>No answer from the backend. Check if it is still running; this page keeps trying to reconnect.</span>
+          </div>
+        )}
+
+        {!isTraining && trainingError && (
+          <div className="p-3 bg-red-50 rounded-lg border border-red-200 text-sm text-red-700 flex items-start">
+            <AlertCircle className="h-5 w-5 mr-2 flex-shrink-0" />
+            <span className="break-words min-w-0"><strong>Training failed:</strong> {trainingError}</span>
+          </div>
+        )}
+        
+        {(isTraining || trainingError) && (
           <div className="mt-4 space-y-3">
             <div className="w-full bg-gray-200 rounded-full h-2.5"> 
               <div className="bg-blue-500 h-2.5 rounded-full transition-all duration-150 ease-linear" style={{ width: `${trainingProgress}%` }}></div> 
@@ -1024,8 +1006,17 @@ const BikeRebalancingApp = () => {
                   </div>
                   
                   <div className="flex items-center space-x-2">
+                    {isTraining && (
+                      <div className="flex items-center space-x-1" title="Live, latest on top">
+                        <div className="w-2 h-2 bg-green-400 rounded-full animate-pulse"></div>
+                        <span className="text-[10px] text-green-300">Live</span>
+                      </div>
+                    )}
                     <button
-                      onClick={() => setTrainingLogs([])}
+                      onClick={() => {
+                        clearedLogCount.current = receivedLogCount.current;
+                        setTrainingLogs([]);
+                      }}
                       className="px-2 py-1 text-xs bg-red-600 text-white rounded hover:bg-red-500 transition-colors"
                       title="Clear logs"
                     >
@@ -1035,7 +1026,6 @@ const BikeRebalancingApp = () => {
                 </div>
                 
                 <div 
-                  ref={logsContainerRef}
                   className="bg-gray-900 text-green-400 rounded-b-md p-3 font-mono text-[11px] leading-relaxed max-h-48 overflow-y-auto border-2 border-gray-700 shadow-inner relative"
                 >
                   {trainingLogs.slice().reverse().map((log, idx) => {
@@ -1065,12 +1055,6 @@ const BikeRebalancingApp = () => {
                     );
                   })}
                   
-                  {isTraining && (
-                    <div className="absolute top-2 left-2 flex items-center space-x-1 bg-gray-800 px-2 py-1 rounded">
-                      <div className="w-2 h-2 bg-green-400 rounded-full animate-pulse"></div>
-                      <span className="text-[10px] text-green-300">Live - Latest on top</span>
-                    </div>
-                  )}
                 </div>
               </div>
             )}
@@ -1080,7 +1064,8 @@ const BikeRebalancingApp = () => {
     </div>
   );
 
-  // IMPROVED: Enhanced model comparison with same parameters
+  // Compare the trained model with the baseline on the testing period. The backend takes the stations,
+  // bikes and reward weights from the training itself, so later changes in the form do not matter.
   const compareModels = async () => {
     if (!trainingResults?.model_path) {
       alert('No trained model available for comparison');
@@ -1091,33 +1076,22 @@ const BikeRebalancingApp = () => {
     setModelComparison(null);
     
     try {
-      // Send the SAME configuration parameters used in training
-      const comparisonConfig = {
-        numStations: trainingConfig.numStations,
-        maxBikes: trainingConfig.maxBikes,
-        testPeriod: {
-          start: '2023-11-16', // Test period after training
-          end: '2023-11-22'
-        }
-      };
-      
-      console.log('Comparing models with config:', comparisonConfig);
-      
-      const response = await fetch('http://localhost:5000/api/training/compare_models', {
+      const response = await fetch(`${API_URL}/api/training/compare_models`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(comparisonConfig),
+        body: JSON.stringify({ testPeriod: testingDateRange }),
       });
       
       if (response.ok) {
         const data = await response.json();
         console.log('Comparison results:', data);
         setModelComparison(data.comparison);
+        setTestedPeriod(data.test_configuration);
         setShowComparison(true);
       } else {
         const errorData = await response.json().catch(() => ({ error: 'Unknown error' }));
         console.error('Comparison failed:', errorData);
-        alert(`Failed to compare models: ${errorData.error}`);
+        alert(`Failed to compare models. ${[errorData.error, errorData.message].filter(Boolean).join('. ')}`);
       }
     } catch (error) {
       console.error('Error comparing models:', error);
@@ -1128,7 +1102,7 @@ const BikeRebalancingApp = () => {
   };
 
   // FIXED: Enhanced training charts with better distribution error handling
-  const TrainingChartsDisplay = () => {
+  const renderTrainingChartsDisplay = () => {
     if (!trainingCharts || !trainingCharts.timesteps || trainingCharts.timesteps.length === 0) {
       return (
         <div className="mt-6 bg-white rounded-lg shadow p-6">
@@ -1266,7 +1240,7 @@ const BikeRebalancingApp = () => {
   };
 
   // IMPROVED: Enhanced model comparison display
-  const ModelComparison = () => {
+  const renderModelComparison = () => {
     if (!modelComparison) return null;
 
     const models = ['baseline', 'user'];
@@ -1410,7 +1384,9 @@ const BikeRebalancingApp = () => {
 
         {/* Results Summary */}
         <div className="mt-6 p-4 bg-blue-50 rounded-lg border border-blue-200">
-          <h5 className="font-medium text-blue-800 mb-2">Test Results Summary (Nov 16-22, 2023):</h5>
+          <h5 className="font-medium text-blue-800 mb-2">
+            Test Results Summary ({testedPeriod.start_date} to {testedPeriod.end_date}, days tested: {testedPeriod.days}):
+          </h5>
           <div className="text-sm text-blue-700 space-y-1">
             {(() => {
               if (modelData.length < 2) return <div>• Not enough models to compare</div>;
@@ -1451,7 +1427,7 @@ const BikeRebalancingApp = () => {
     );
   };
   
-  const TrainingResults = () => {
+  const renderTrainingResults = () => {
     if (!trainingResults) return null;
     const trainingTimeMinutes = trainingResults.training_time_seconds != null ? (trainingResults.training_time_seconds / 60).toFixed(1) : 'N/A';
     
@@ -1459,7 +1435,7 @@ const BikeRebalancingApp = () => {
     const displayMetrics = [
         { label: "Success Rate", value: trainingResults.success_rate, unit: '%', color: "green", primary: true },
         { label: "Avg Reward", value: trainingResults.avg_evaluation_reward, unit: '', color: "blue" },
-        { label: "Total Relocations", value: trainingResults.total_relocations, unit: '', color: "purple" },
+        { label: "Bikes Moved per Day", value: trainingResults.total_relocations, unit: '', color: "purple" },
         { label: "Training Time", value: trainingTimeMinutes, unit: 'min', color: "gray" },
     ];
 
@@ -1524,20 +1500,17 @@ const BikeRebalancingApp = () => {
         )}
         
         {/* Training Charts */}
-        <TrainingChartsDisplay />
+        {renderTrainingChartsDisplay()}
         
         {/* Model Comparison */}
-        {showComparison && <ModelComparison />}
+        {showComparison && renderModelComparison()}
       </div>
     );
   };
 
   if (backendLoading || (!dataInfo.static_data_loaded && dataInfo.loading_in_progress)) {
-    return <LoadingScreen />;
+    return renderLoadingScreen();
   }
-
-  // Use cached stations during training to prevent map refresh
-  const displayStations = isTraining ? cachedStations : stations;
 
   return (
     <div className="min-h-screen bg-gray-100 text-gray-800">
@@ -1564,7 +1537,7 @@ const BikeRebalancingApp = () => {
             {/* Add debug info in header */}
             <div className="text-xs text-gray-500">
               Backend: {dataInfo.static_data_loaded ? '✅' : '❌'} | 
-              Stations: {displayStations.length} | 
+              Stations: {stations.length} | 
               Training: {isTraining ? '🔄' : '⏸️'}
             </div>
           </div>
@@ -1572,6 +1545,17 @@ const BikeRebalancingApp = () => {
       </header>
 
       <main className="max-w-screen-xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
+        {dataInfo.load_errors && dataInfo.load_errors.length > 0 && (
+          <div className="mb-8 p-4 bg-red-50 rounded-lg border border-red-200 text-sm text-red-700">
+            <div className="flex items-center font-medium mb-1">
+              <AlertCircle className="h-5 w-5 mr-2 flex-shrink-0" />
+              The backend is not ready:
+            </div>
+            <ul className="list-disc list-inside space-y-1">
+              {dataInfo.load_errors.map((error, index) => <li key={index}>{error}</li>)}
+            </ul>
+          </div>
+        )}
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
           <section className="lg:col-span-2 space-y-8">
             <div className="bg-white rounded-lg shadow-xl p-4 sm:p-6">
@@ -1580,14 +1564,14 @@ const BikeRebalancingApp = () => {
                   <MapPin className="h-6 w-6 mr-2 text-blue-500" /> Warsaw Bike-Sharing Stations (Snapshot) 
                 </h2>
                 <div className="text-sm text-gray-500"> 
-                  {displayStations.length > 0 ? `${displayStations.length} stations` : "Loading stations..."} 
+                  {stations.length > 0 ? `${stations.length} stations` : "Loading stations..."} 
                   {selectedDateTime && ` | ${new Date(selectedDateTime).toLocaleString()}`}
                 </div>
               </div>
-              <LeafletWarsawMap stations={displayStations} selectedStation={selectedStation} onStationClick={setSelectedStation} />
+              <LeafletWarsawMap stations={stations} onStationClick={setSelectedStation} />
             </div>
             
-            <HistoricSnapshotsPanel />
+            {renderHistoricSnapshotsPanel()}
           </section>
           
           <aside className="space-y-8">
@@ -1664,11 +1648,11 @@ const BikeRebalancingApp = () => {
               </div>
             </div>
             
-            <RewardWeightsConfiguration />
-            <TrainingConfiguration />
+            {renderRewardWeightsConfiguration()}
+            {renderTrainingConfiguration()}
           </aside>
         </div>
-        {trainingResults && <TrainingResults />}
+        {trainingResults && renderTrainingResults()}
       </main>
     </div>
   );
