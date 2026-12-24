@@ -52,6 +52,11 @@ backend/data/*.geojson
 backend/data/*.csv
 backend/data/snapshots_json_data/*.json
 backend/data/trained_models/
+# Own agents; two trained ones belong to the repository
+backend/data/agents/*
+!backend/data/agents/tours/
+!backend/data/agents/stations/
+backend/data/agents/*/output.log
 
 # ─── IDEs and OS ────────────────────────────────────
 .vscode/

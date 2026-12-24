@@ -1,3 +1,16 @@
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
+
+/* Quiet streets below bright stations and trucks */
+.simulator-map .leaflet-tile-pane {
+  filter: grayscale(1) contrast(0.85) brightness(1.1);
+}
+
+.simulator-map.leaflet-container {
+  background: #eef1f4;
+}
+
+.simulator-map.is-placing {
+  cursor: crosshair;
+}

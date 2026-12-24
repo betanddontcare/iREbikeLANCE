@@ -80,6 +80,12 @@ class BikeShareMetricsCallback(BaseCallback):
         
         return True
 
+    def _on_training_end(self):
+        # Reports come once a second, so the end of the training would otherwise never be shown
+        self._update_loss()
+        if self.status_queue:
+            self._report_progress()
+
     def _update_loss(self):
         """Keep the latest loss: the logger has it only until its next dump."""
         logged = self.logger.name_to_value

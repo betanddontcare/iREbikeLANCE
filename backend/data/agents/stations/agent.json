@@ -1,0 +1,36 @@
+{
+  "name": "Stations",
+  "created": "2026-12-24T14:53:55",
+  "system": "Warsaw, Veturilo 2023",
+  "training": {
+    "approach": "stations",
+    "reward": "expected",
+    "algorithm": "PPO",
+    "policy": "scorer",
+    "steps": 1500000,
+    "learning_rate": 0.0003,
+    "gamma": 0.98,
+    "n_envs": 8,
+    "seed": 1,
+    "fleet": null,
+    "goals": {
+      "trip_value": 1.0,
+      "km_cost": 0.0,
+      "bike_cost": 0.0,
+      "crowding_cost": 0.0,
+      "weather_factors": false
+    },
+    "periods": [
+      [
+        "2023-05-15",
+        "2023-06-10"
+      ],
+      [
+        "2023-07-11",
+        "2023-09-02"
+      ]
+    ],
+    "test_start": "2023-06-12",
+    "test_days": 28
+  }
+}

@@ -1,11 +1,11 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import './index.css'; 
-import BikeRebalancingApp from './App';
+import Root from './Root';
 
 const root = ReactDOM.createRoot(document.getElementById('root'));
 root.render(
   <React.StrictMode>
-    <BikeRebalancingApp />
+    <Root />
   </React.StrictMode>
 );

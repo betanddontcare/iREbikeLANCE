@@ -1,0 +1,17 @@
+# docker compose up      starts the application at http://localhost:5000
+#
+# The article mode also needs the raw data, unpacked once (about 1.3 GB):
+#   docker compose run --rm irebikelance python unpack_data.py
+
+services:
+  irebikelance:
+    build: .
+    ports:
+      - "127.0.0.1:5000:5000"   # only this computer
+    volumes:
+      # Own strategies, trained agents and data sets stay in the folders of the project
+      - ./backend/own_strategies:/app/backend/own_strategies
+      - ./backend/data:/app/backend/data
+    # To simulate another city (docs/DATA.md):
+    # environment:
+    #   SIMULATOR_DATA: data/my_city.npz

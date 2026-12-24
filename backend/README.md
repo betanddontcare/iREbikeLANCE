@@ -2,6 +2,8 @@
 
 The **iREbikeLANCE** backend simulates a bike-sharing system on historical data, trains reinforcement learning agents that rebalance it, tests them against other strategies and serves the web interface.
 
+The simulator is in [`simulator`](../docs/SIMULATOR.md); the other files belong to the [article mode](../docs/ARTICLE_MODE.md).
+
 ## 🛠 Technologies
 
 - Python 3.10 - 3.13
@@ -13,7 +15,7 @@ The **iREbikeLANCE** backend simulates a bike-sharing system on historical data,
 
 ## 🚀 Getting Started
 
-Create a virtual environment, install the dependencies and unpack the data as described in the [main README](../README.md#-getting-started). Then run:
+Create a virtual environment and install the dependencies as described in the [main README](../README.md#-getting-started). Then run:
 
 ```bash
 python app.py
@@ -28,13 +30,16 @@ pip install -r test_requirements.txt
 python -m pytest
 ```
 
-The tests use a small dataset that they create themselves, so the data does not have to be unpacked.
+The tests use the data set of the simulator and small ones that they create themselves, so the raw data do not have to be unpacked.
 
 ## 📁 Project Structure
 
 ```
 backend/
-├── app.py               # Entry point (Flask server), training process and its status
+├── app.py               # Entry point (Flask server); article mode: training process and its status
+├── simulator/           # The simulator (docs/SIMULATOR.md)
+├── own_strategies/      # Your own strategies, one file each (docs/STRATEGIES.md)
+├── unpack_data.py       # Unpacks the raw data for the article mode
 ├── config.py            # Data files, reward weights, ready-made learning approaches
 ├── data_processing.py   # Loading trips, bike counts, weather and station attributes
 ├── environment.py       # Simulation of the bike-sharing system (BikeSharingEnv)

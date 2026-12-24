@@ -5,7 +5,7 @@ Configuration and constants for bike sharing RL application.
 import os
 
 # Saved with every training: the results of different versions should not be compared (see CHANGELOG.md)
-VERSION = '1.1.0-dev'
+VERSION = '2.0.0'
 
 # Optimal reward weights from research paper (Table 5)
 OPTIMAL_REWARD_WEIGHTS = {
@@ -110,8 +110,9 @@ REQUIRED_FILES = {
 
 # API configuration
 API_CONFIG = {
-    'host': '127.0.0.1',  # only this computer; '0.0.0.0' would open the API to the whole local network
-    'port': 5000,
+    # Only this computer; '0.0.0.0' would open the API to the whole local network (a container needs it)
+    'host': os.environ.get('IREBIKE_HOST', '127.0.0.1'),
+    'port': int(os.environ.get('IREBIKE_PORT', 5000)),
     'debug': False,  # True enables a debugger that can run code on this computer: never use it with '0.0.0.0'
     'threaded': True
 }

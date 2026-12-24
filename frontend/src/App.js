@@ -1,8 +1,11 @@
 import React, { useState, useEffect, useRef } from 'react';
+import L from 'leaflet';
+import 'leaflet/dist/leaflet.css';
 import { Play, Download, BarChart3, Settings, MapPin, Zap, Database, Cloud, Clock, AlertCircle, CheckCircle, Loader, X, CalendarDays, PauseCircle, Sliders, RefreshCw } from 'lucide-react';
 import { API_URL, downloadRun, getJson, postJson } from './api';
 import { approachName, describeApproach } from './approach';
 import ApproachConfiguration from './components/ApproachConfiguration';
+import ErrorBoundary from './components/ErrorBoundary';
 import NumberInput from './components/NumberInput';
 import StrategyComparison from './components/StrategyComparison';
 import TrainingCharts from './components/TrainingCharts';
@@ -35,7 +38,7 @@ const createBikeIcon = (station) => {
   const size = Math.round(
     minSize + (Math.min(capacity, maxCapacityForScaling) / maxCapacityForScaling) * (maxSize - minSize)
   );
-  return window.L.divIcon({
+  return L.divIcon({
       html: `<div style="width:${size}px; height:${size}px; background-color:${color}; border:2px solid white; border-radius:50%; display:flex; align-items:center; justify-content:center; color:white; font-weight:bold; font-size:${size > 20 ? '12px' : '10px'}; box-shadow:0 2px 4px rgba(0,0,0,0.3); cursor:pointer;">${bikes}</div>`,
       className: 'custom-bike-icon',
       iconSize: [size, size],
@@ -45,53 +48,24 @@ const createBikeIcon = (station) => {
 
 // Defined outside the app component: a component created during rendering is a new one every time,
 // so React would rebuild the whole map after each change in the app
-const LeafletWarsawMap = ({ stations, onStationClick }) => {
+const LeafletWarsawMap = ({ stations }) => {
   const mapRef = useRef(null);
   const [leafletMap, setLeafletMap] = useState(null);
   const [markersLayer, setMarkersLayer] = useState(null);
   const hasFittedBounds = useRef(false);
 
   useEffect(() => {
-    let isMounted = true;
-    let mapInstance = null;
-
-    const initMap = async () => {
-        if (!document.getElementById('leaflet-css')) {
-            const link = document.createElement('link');
-            link.id = 'leaflet-css';
-            link.rel = 'stylesheet';
-            link.href = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css';
-            link.integrity = 'sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=';
-            link.crossOrigin = '';
-            document.head.appendChild(link);
-        }
-
-        if (!window.L) {
-            const script = document.createElement('script');
-            script.src = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js';
-            script.integrity = 'sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=';
-            script.crossOrigin = '';
-            await new Promise(resolve => { script.onload = resolve; document.head.appendChild(script); });
-        }
-
-        if (!isMounted) return;
-        mapInstance = window.L.map(mapRef.current, {
-            center: [52.2297, 21.0122], // Warsaw
-            zoom: 12,
-        });
-        window.L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-            attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
-        }).addTo(mapInstance);
-        hasFittedBounds.current = false;
-        setLeafletMap(mapInstance);
-        setMarkersLayer(window.L.layerGroup().addTo(mapInstance));
-    };
-    initMap();
-
-    return () => {
-      isMounted = false;
-      if (mapInstance) mapInstance.remove();
-    };
+    const mapInstance = L.map(mapRef.current, {
+        center: [52.2297, 21.0122], // Warsaw
+        zoom: 12,
+    });
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
+    }).addTo(mapInstance);
+    hasFittedBounds.current = false;
+    setLeafletMap(mapInstance);
+    setMarkersLayer(L.layerGroup().addTo(mapInstance));
+    return () => { mapInstance.remove(); };
   }, []);
 
   useEffect(() => {
@@ -130,9 +104,8 @@ const LeafletWarsawMap = ({ stations, onStationClick }) => {
           </div>
         `;
         
-        window.L.marker([station.lat, station.lng], { icon: createBikeIcon(station) })
+        L.marker([station.lat, station.lng], { icon: createBikeIcon(station) })
             .bindPopup(popupContent, { maxWidth: 300 })
-            .on('click', () => onStationClick(station))
             .addTo(markersLayer);
         validCoords.push([station.lat, station.lng]);
     });
@@ -142,21 +115,17 @@ const LeafletWarsawMap = ({ stations, onStationClick }) => {
         leafletMap.fitBounds(validCoords, { padding: [40, 40], maxZoom: 15 });
         hasFittedBounds.current = true;
     }
-  }, [leafletMap, markersLayer, stations, onStationClick]);
+  }, [leafletMap, markersLayer, stations]);
 
   return <div ref={mapRef} className="w-full h-[500px] md:h-[600px] rounded-lg shadow-lg border border-gray-200 relative" style={{ zIndex: 1, position: 'relative' }}/>
 };
 
 const BikeRebalancingApp = () => {
   // State management
-  const [selectedStation, setSelectedStation] = useState(null);
   const [stations, setStations] = useState([]);
-  const [weatherData, setWeatherData] = useState([]);
   const [selectedDateTime, setSelectedDateTime] = useState('');
   const [selectedDate, setSelectedDate] = useState('2023-11-16');
   const [selectedTime, setSelectedTime] = useState('09:00');
-  const [availableSnapshots, setAvailableSnapshots] = useState([]);
-  const [snapshotResponseInfo, setSnapshotResponseInfo] = useState(null);
   const [timestampInfo, setTimestampInfo] = useState(null);
   
   const [trainingDateRange, setTrainingDateRange] = useState({ 
@@ -221,34 +190,6 @@ const BikeRebalancingApp = () => {
   // Training log lines received from the backend and how many of them were removed with "Clear"
   const receivedLogCount = useRef(0);
   const clearedLogCount = useRef(0);
-
-  // FIXED: Navigate snapshot properly updates map
-  const navigateSnapshot = (direction) => {
-    if (!availableSnapshots.length) return;
-    
-    const currentIndex = availableSnapshots.findIndex(
-      snapshot => snapshot.timestamp === selectedDateTime
-    );
-    
-    let newIndex;
-    if (direction === 'next') {
-      newIndex = currentIndex < availableSnapshots.length - 1 ? currentIndex + 1 : 0;
-    } else {
-      newIndex = currentIndex > 0 ? currentIndex - 1 : availableSnapshots.length - 1;
-    }
-    
-    const newTimestamp = availableSnapshots[newIndex].timestamp;
-    const [datePart, timePart] = newTimestamp.split(' ');
-    const [hours, minutes] = timePart.split(':');
-    
-    // Update all state components synchronously
-    setSelectedDate(datePart);
-    setSelectedTime(`${hours}:${minutes}`);
-    setSelectedDateTime(newTimestamp);
-    setTrainingConfig(prevConfig => ({...prevConfig, selectedSnapshotTimestamp: newTimestamp}));
-    
-    console.log(`Navigation: ${direction} -> ${newTimestamp}`);
-  };
 
   // Backend status check
   useEffect(() => {
@@ -331,7 +272,6 @@ const BikeRebalancingApp = () => {
         if (response.ok && isMounted) {
           const timestampsData = await response.json();
           const formattedSnapshots = timestampsData.map(item => ({ timestamp: item.timestamp }));
-          setAvailableSnapshots(formattedSnapshots);
           if (formattedSnapshots.length > 0 && !selectedDateTime) {
             // Default to test period if available
             const testPeriodTimestamp = formattedSnapshots.find(ts => ts.timestamp.startsWith('2023-11-16'));
@@ -357,6 +297,8 @@ const BikeRebalancingApp = () => {
     };
     fetchAvailableTimestamps();
     return () => { isMounted = false; };
+    // The selected moment only decides whether the default one is needed, so its changes do not matter here
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [backendLoading, dataInfo.static_data_loaded]);
 
   // Fetch weather data for specific timestamp
@@ -390,7 +332,6 @@ const BikeRebalancingApp = () => {
       if (!selectedDateTime || backendLoading || !dataInfo.static_data_loaded || !isMounted) {
         if (!selectedDateTime || !dataInfo.static_data_loaded) {
             setStations([]); 
-            setSnapshotResponseInfo(null);
             setTimestampInfo(null);
         }
         return;
@@ -405,12 +346,6 @@ const BikeRebalancingApp = () => {
           
           if (data.stations) { 
             setStations(data.stations);
-            setSnapshotResponseInfo({ 
-              requested_timestamp: data.requested_timestamp, 
-              loaded_timestamp: data.loaded_timestamp, 
-              message: data.message 
-            });
-            
             setTimestampInfo({
               requested: data.requested_timestamp,
               loaded: data.loaded_timestamp,
@@ -420,21 +355,18 @@ const BikeRebalancingApp = () => {
             
           } else {
             setStations(Array.isArray(data) ? data : []); 
-            setSnapshotResponseInfo(data.message ? { message: data.message } : null);
           }
         } else if (isMounted) { 
             console.error("Failed to fetch stations for snapshot", stationsResponse.status);
             const errorData = await stationsResponse.json().catch(() => ({}));
             console.error("Error details:", errorData);
             setStations([]); 
-            setSnapshotResponseInfo({ message: errorData.error || `Server error: ${stationsResponse.status}` }); 
             setTimestampInfo(null);
         }
       } catch (error) { 
         if (isMounted) { 
           console.error('❌ Error fetching stations for datetime:', error); 
           setStations([]); 
-          setSnapshotResponseInfo({ message: `Connection error: ${error.message}` }); 
           setTimestampInfo(null);
         } 
       }
@@ -1174,7 +1106,7 @@ const BikeRebalancingApp = () => {
 
   return (
     <div className="min-h-screen bg-gray-100 text-gray-800">
-      <header className="bg-white shadow-md sticky top-0 z-50 relative">
+      <header className="bg-white shadow-md relative">
         <div className="max-w-screen-xl mx-auto px-4 sm:px-6 lg:px-8 py-4">
           <div className="flex items-center justify-between">
             <div className="flex items-center space-x-3">
@@ -1190,7 +1122,8 @@ const BikeRebalancingApp = () => {
               />
               <div> 
                 <h1 className="text-2xl font-bold text-gray-900">Bike-sharing Rebalancing Platform - RL Agent For Optimization</h1> 
-                <p className="text-sm text-gray-500">Optimize your BSS Using Custom Reward Functions</p> 
+                <p className="text-sm text-gray-500">Optimize your BSS Using Custom Reward Functions</p>
+                <p className="text-sm text-gray-500">The learning environment from the article in SoftwareX (2025), kept so that its results can be repeated</p> 
               </div>
             </div>
             
@@ -1228,7 +1161,7 @@ const BikeRebalancingApp = () => {
                   {selectedDateTime && ` | ${new Date(selectedDateTime).toLocaleString()}`}
                 </div>
               </div>
-              <LeafletWarsawMap stations={stations} onStationClick={setSelectedStation} />
+              <LeafletWarsawMap stations={stations} />
             </div>
             
             {renderHistoricSnapshotsPanel()}
@@ -1351,51 +1284,6 @@ const BikeRebalancingApp = () => {
     </div>
   );
 };
-
-// Error Boundary Component
-class ErrorBoundary extends React.Component {
-  constructor(props) { 
-    super(props); 
-    this.state = { hasError: false, error: null, errorInfo: null }; 
-  }
-  
-  static getDerivedStateFromError(error) { 
-    return { hasError: true }; 
-  }
-  
-  componentDidCatch(error, errorInfo) { 
-    console.error('❌ React Error Boundary:', error, errorInfo); 
-    this.setState({ error, errorInfo }); 
-  }
-  
-  render() {
-    if (this.state.hasError) {
-      return (
-        <div className="min-h-screen bg-red-50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-lg shadow-lg p-6 max-w-2xl w-full">
-            <div className="flex items-center mb-4">
-              <AlertCircle className="h-8 w-8 text-red-500 mr-3" />
-              <h1 className="text-xl font-bold text-red-800">Application Error</h1>
-            </div>
-            <p className="text-gray-700 mb-4">An error occurred in the application. Please check the console or try reloading.</p>
-            <details className="bg-gray-50 rounded p-4 text-sm">
-              <summary className="cursor-pointer font-medium text-gray-800 mb-2">Error Details</summary>
-              <pre className="whitespace-pre-wrap text-red-600">{this.state.error?.toString()}</pre>
-              <pre className="whitespace-pre-wrap text-gray-600 mt-2">{this.state.errorInfo?.componentStack}</pre>
-            </details>
-            <button 
-              onClick={() => window.location.reload()} 
-              className="mt-4 bg-blue-600 text-white px-4 py-2 rounded hover:bg-blue-700"
-            >
-              Reload Application
-            </button>
-          </div>
-        </div>
-      );
-    }
-    return this.props.children;
-  }
-}
 
 const BikeRebalancingAppWithErrorBoundary = () => ( 
   <ErrorBoundary> 

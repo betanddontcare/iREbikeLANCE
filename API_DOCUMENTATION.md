@@ -2,7 +2,50 @@
 
 The backend listens on `http://localhost:5000`. Requests and answers are in JSON. A refused request has the status 4xx, a short reason in `error` and usually an explanation in `message`.
 
-## Backend Endpoints
+## Simulator
+
+All addresses start with `/api/simulator`. Requests and answers are JSON. A mistake gives the status 400 and `{"error": "what is wrong"}`; a simulation that is
+no longer in the memory gives 404.
+
+| Address | Method | What it does |
+| --- | --- | --- |
+| `/info` | GET | the system: stations, days with data, whether the weather and the work of the operator are known, the default scenario and training |
+| `/strategies` | GET | everything that can move bikes: built-in strategies, own ones and trained agents with their results |
+| `/runs` | POST | start simulations, see below; answers with `{"id": ...}` |
+| `/runs` | GET | the last simulations with their state and main result |
+| `/runs/<id>` | GET | state (`waiting`, `running`, `done`, `cancelled`, `error`), progress and all results |
+| `/runs/<id>` | DELETE | stop a working simulation or forget a finished one |
+| `/runs/<id>/replay?scenario=0&day=0` | GET | one day of the first simulation: bikes at stations every 10 minutes, all trips, lost requests, stops of trucks |
+| `/runs/<id>/report` | GET | archive with a page, tables and scenarios |
+| `/agents` | POST | train a new agent: `{"name": "My agent", "training": {...}}`; one at a time |
+| `/agents/<id>/stop` | POST | stop a training; what the agent has learned so far can be used |
+| `/agents/<id>` | DELETE | delete an agent |
+
+Simulations work in the background, one run after another, and the last 12 runs stay in the memory of the backend.
+
+```python
+import time
+
+import requests
+
+API = 'http://localhost:5000/api/simulator'
+scenarios = [                                       # settings: docs/SCENARIOS.md
+    {'name': 'Nobody', 'strategy': 'none', 'days': 7},
+    {'name': 'Three trucks', 'strategy': 'planner', 'days': 7, 'fleet': {'trucks': 3}}
+]
+run = requests.post(f'{API}/runs', json={'scenarios': scenarios, 'repeats': 5}).json()['id']
+while (state := requests.get(f'{API}/runs/{run}').json())['status'] in ('waiting', 'running'):
+    time.sleep(1)
+for answer in state['answers']:
+    mean, margin = answer['table']['served_share']
+    print(f"{answer['scenario']['name']}: {mean:.1%} ± {margin:.1%}")
+```
+
+One setting with several values: `{"scenario": {...}, "setting": "fleet.trucks", "values": [0, 2, 5], "repeats": 5}`.
+
+---
+
+## Article mode
 
 ### System Status
 - `GET /health` - Check that the backend is running
@@ -27,7 +70,7 @@ The backend listens on `http://localhost:5000`. Requests and answers are in JSON
 - `GET /api/model/download?run={id}` - Download the trained agent with its normalization statistics, settings and results
 - `GET /api/model/download?path={path}` - Download only the file of the model (only from `backend/data/trained_models`)
 
-## Starting a Training
+### Starting a Training
 
 ```json
 {
