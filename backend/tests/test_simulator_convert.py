@@ -24,6 +24,17 @@ D,classic,2024-05-07 11:00:00,2024-05-09 11:05:00,First St,5905.12,First St,5905
 '''
 
 
+# The same two trips in other published forms: Oslo (times with a zone) and New York before 2021
+OSLO = '''started_at,ended_at,duration,start_station_id,start_station_name,start_station_description,start_station_latitude,start_station_longitude,end_station_id,end_station_name,end_station_description,end_station_latitude,end_station_longitude
+2024-05-06 12:00:30.135000+00:00,2024-05-06 12:10:10+00:00,580,5905.12,First St,by the park,40.700,-74.000,JC014,Park & Lake,,40.710,-74.010
+2024-05-07 13:00:00+00:00,2024-05-07 13:15:00.500000+00:00,900,JC014,Park & Lake,,40.712,-74.010,5905.12,First St,by the park,40.702,-74.000
+'''
+OLD_NEW_YORK = '''"tripduration","starttime","stoptime","start station id","start station name","start station latitude","start station longitude","end station id","end station name","end station latitude","end station longitude","bikeid"
+"580","2024-05-06 08:00:30.1350","2024-05-06 08:10:10.0000","5905.12","First St","40.700","-74.000","JC014","Park & Lake","40.710","-74.010","1"
+"900","2024-05-07 09:00:00.0000","2024-05-07 09:15:00.0000","JC014","Park & Lake","40.712","-74.010","5905.12","First St","40.702","-74.000","2"
+'''
+
+
 def write(folder, **files):
     """Files given by names without the extension; dictionaries become JSON files."""
     for name, content in files.items():
@@ -50,6 +61,13 @@ class TestTripsOnly:
         assert not data.known_bikes and data.other_changes[0].size == 0
         assert data.bikes_at(5000).tolist() == [10, 10]
         assert data.notes['trips_in_files'] == 4 and data.notes['stations_without_racks'] == 2
+
+    @pytest.mark.parametrize('trips', [OSLO, OLD_NEW_YORK], ids=['Oslo', 'New York before 2021'])
+    def test_other_published_forms(self, tmp_path, trips):
+        data = convert(write(tmp_path, system=SYSTEM, trips=trips))
+        assert list(data.station_names) == ['First St', 'Park & Lake'] and data.lat[1] == pytest.approx(40.711)
+        assert (data.trip_from.tolist(), data.trip_to.tolist()) == ([0, 1], [1, 0])
+        assert [str(moment) for moment in data.local_time(data.trip_start)] == ['2024-05-06 08:00:00', '2024-05-07 09:00:00']
 
     def test_saved_and_read(self, tmp_path):
         folder = write(tmp_path, system={**SYSTEM, 'bikes_only_in_racks': True, 'currency': 'USD'}, trips=PUBLISHED)

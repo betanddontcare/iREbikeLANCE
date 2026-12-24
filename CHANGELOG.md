@@ -40,7 +40,7 @@ Errors in the simulation, the rewards and the tests were corrected. Compare only
 - **Training charts** during the training, with the level reached without any moves.
 - `benchmark.py`, which compares the approaches from the command line and repeats the results in `docs/ARTICLE_MODE.md`.
 - The downloaded archive has the normalization statistics and settings next to the model, so the agent can be used elsewhere.
-- Tests of the backend (from 17 to 150) and of the frontend, `package-lock.json`, instructions for unpacking the data and for using a trained agent.
+- Tests: about 350 of the backend, with the simulator (before: 17), and 55 of the page; `package-lock.json`, instructions for unpacking the data and for using a trained agent.
 
 ### Article mode: fixed
 
@@ -53,6 +53,7 @@ Errors in the simulation, the rewards and the tests were corrected. Compare only
 - Choosing a date takes less than a second instead of over ten.
 - Stations have their real names.
 - The map does not need scripts from other servers.
+- The last numbers of a training are shown, also when it takes less than a second.
 
 ### Security
 
