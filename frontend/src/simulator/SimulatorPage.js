@@ -6,6 +6,7 @@ import ReplayMap from './ReplayMap';
 import Results from './Results';
 import ScenarioEditor from './ScenarioEditor';
 import { drawSystem } from './drawing';
+import useScrollTo from './useScrollTo';
 import { COLORS, LETTERS, fromBackend, nameOf, newId, newScenario, toBackend } from './scenarios';
 
 const INPUT = 'w-full border border-line rounded px-2 pt-1.5 pb-1 bg-white text-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-plate';
@@ -108,6 +109,7 @@ const SimulatorPage = ({ info, strategies, common, onCommon, scenarios, onScenar
   const fileRef = useRef(null);
   const { run, progress, error, start, stop } = simulation;
   const open = scenarios.find(scenario => scenario.id === openId) ?? scenarios[scenarios.length - 1];
+  const resultsRef = useScrollTo(run);
 
   const change = (changed) => onScenarios(scenarios.map(scenario => scenario.id === changed.id ? changed : scenario));
   const add = (scenario) => {
@@ -185,7 +187,7 @@ const SimulatorPage = ({ info, strategies, common, onCommon, scenarios, onScenar
         </div>
       </aside>
 
-      <div className="min-w-0 bg-white">
+      <div ref={resultsRef} className="min-w-0 bg-white">
         {run && !isPlacing ? (
           <div className="py-6">
             {!progress && simulated && simulated !== JSON.stringify(request) && (

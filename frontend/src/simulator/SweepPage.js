@@ -5,6 +5,7 @@ import { downloadFile } from '../api';
 import Chart from './Chart';
 import { PeriodFields, Progress } from './SimulatorPage';
 import { formatNumber, nameOf, shareText, toBackend, usesTrucks } from './scenarios';
+import useScrollTo from './useScrollTo';
 import { SETTINGS, balances, bestValue, listText, parseValues } from './sweeps';
 
 const INPUT = 'w-full border border-line rounded px-2 pt-1.5 pb-1 bg-white text-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-plate';
@@ -124,6 +125,7 @@ const SweepPage = ({ info, strategies, common, onCommon, scenarios, simulation }
   const [tripValue, setTripValue] = useState(5);
   const [mistake, setMistake] = useState(null);
   const { run, progress, error, start, stop } = simulation;
+  const resultsRef = useScrollTo(run);
   const base = scenarios.find(scenario => scenario.id === baseId) ?? scenarios[0];
   const setting = SETTINGS.find(item => item.name === settingName);
 
@@ -169,7 +171,7 @@ const SweepPage = ({ info, strategies, common, onCommon, scenarios, simulation }
         )}
         {(mistake ?? error) && <p role="alert" className="text-lost font-semibold">{mistake ?? error}</p>}
       </aside>
-      <div className="min-w-0 bg-white">
+      <div ref={resultsRef} className="min-w-0 bg-white">
         {run ? <SweepResults key={run.id} run={run} currency={info.currency} tripValue={tripValue} onTripValue={setTripValue} /> : (
           <div className="px-4 py-6 max-w-[70ch]">
             <h2 className="text-2xl leading-tight font-extrabold">How many trucks pay off?</h2>
