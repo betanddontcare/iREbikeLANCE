@@ -20,23 +20,19 @@ from flask_cors import CORS
 
 # Import our modules
 from config import (
-    OPTIMAL_REWARD_WEIGHTS, TRAINING_CONFIG, DATA_DIR, 
+    APPROACH_PRESETS, OPTIMAL_REWARD_WEIGHTS, TRAINING_CONFIG, DATA_DIR, 
     SNAPSHOTS_JSON_SUBDIR, TRAINED_MODELS_SUBDIR, REQUIRED_FILES,
-    API_CONFIG, CORS_ORIGINS, LOGGING_CONFIG
+    API_CONFIG, CORS_ORIGINS, LOGGING_CONFIG, VERSION
 )
 from utils import (
     setup_logging, get_data_file_path, find_closest_timestamp,
-    validate_date_range, convert_max_bikes_param, build_distance_matrix
+    validate_date_range, convert_max_bikes_param
 )
-from data_processing import (
-    build_station_capacity_mapping, count_trips,
-    load_and_process_data_with_date_range, load_weather_data
-)
-from training import (
-    train_with_distance_awareness_with_debug, compare_models_baseline_vs_user,
-    load_training_setup
-)
-from environment import BikeSharingEnv
+from data_processing import count_trips, load_weather_data
+from approaches import resolve_approach
+from evaluation import compare_with_references
+from runs import MODEL_FILE, find_run, list_runs, pack_run, save_test
+from training import train_with_distance_awareness_with_debug
 
 # Initialize Flask app
 app = Flask(__name__)
@@ -149,6 +145,18 @@ def _load_static_data_blocking():
         
         logger.info(f"Found {len(valid_snapshot_station_ids)} valid station IDs from snapshots")
 
+    # Load station names
+    station_names = {}
+    station_info_path = get_data_file_path('output_1.json')
+    if os.path.exists(station_info_path):
+        try:
+            with open(station_info_path, 'r', encoding='utf-8') as f:
+                station_names = {str(station['uid']): station['name'] for station in json.load(f)['stations_data']}
+        except Exception as e:
+            error_msg = f"Error loading station names: {e}"
+            logger.error(error_msg)
+            real_data['load_errors'].append(error_msg)
+
     # Load station attributes with filtering
     attributes_path = get_data_file_path('attributes.geojson')
     if os.path.exists(attributes_path):
@@ -185,7 +193,7 @@ def _load_static_data_blocking():
                     'id': station_id,
                     'lat': props.get('lat', 0.0),
                     'lng': props.get('lon', 0.0),
-                    'name': props.get('name', f"Station-{station_id}"),
+                    'name': station_names.get(station_id, f"Station {station_id}"),
                     'capacity': capacity,
                     'poi_distances': {
                         'metro': props.get('d_metro_st', props.get('d_metro', 0)) / 1000,
@@ -365,10 +373,9 @@ def run_rl_training_process(config_from_frontend, status_queue):
             'device': config_from_frontend.get('device', 'auto'),
             'status_queue': status_queue,
             'max_bikes_users': max_bikes_users_param,
-            'reward_weights': custom_reward_weights
+            'reward_weights': custom_reward_weights,
+            'approach': resolve_approach(config_from_frontend.get('approach'))
         }
-
-        os.makedirs(training_params['output_dir'], exist_ok=True)
         logger.info(f"[{process_name}] Training output directory: {training_params['output_dir']}")
         
         status_queue.put({
@@ -379,37 +386,20 @@ def run_rl_training_process(config_from_frontend, status_queue):
         
         # Call main training function
         logger.info(f"[{process_name}] Starting train_with_distance_awareness function...")
-        trained_model, metrics_from_trainer = train_with_distance_awareness_with_debug(**training_params)
+        _, metrics_from_trainer = train_with_distance_awareness_with_debug(**training_params)
         logger.info(f"[{process_name}] Training function completed successfully")
 
         # Process results
         training_duration = time.time() - training_start_time
         logger.info(f"[{process_name}] Training completed in {training_duration:.1f} seconds")
         
-        # Find saved model
-        model_path_final = None
-        potential_model_paths = [
-            os.path.join(training_params['output_dir'], 'final_model.zip'),
-            os.path.join(training_params['output_dir'], 'best_model.zip'),
-        ]
-        
-        for path in potential_model_paths:
-            if os.path.exists(path):
-                model_path_final = path
-                file_size = os.path.getsize(path) / (1024*1024)  # MB
-                logger.info(f"[{process_name}] Found trained model: {model_path_final} ({file_size:.1f} MB)")
-                break
-        
-        if not model_path_final and hasattr(trained_model, 'save'):
-            model_path_final = os.path.join(training_params['output_dir'], 'final_model.zip')
-            trained_model.save(model_path_final)
-            logger.info(f"[{process_name}] Saved model to: {model_path_final}")
-
         # Prepare results for frontend
         results_for_frontend = {
-            'model_path': model_path_final,
+            'run': os.path.basename(training_params['output_dir']),
+            'model_path': os.path.join(training_params['output_dir'], MODEL_FILE),
             'training_time_seconds': round(training_duration, 2),
-            'algorithm_used': config_from_frontend.get('algorithm', 'PPO'),
+            'algorithm_used': training_params['approach']['algorithm'],
+            'approach': training_params['approach'],
             'total_timesteps_run': training_params['total_timesteps'],
             'avg_evaluation_reward': metrics_from_trainer.get('mean_reward', "N/A"),
             'std_evaluation_reward': metrics_from_trainer.get('std_reward', "N/A"),
@@ -473,6 +463,8 @@ def apply_training_update(update):
     
     if 'metrics' in update:
         training_state['metrics'] = update['metrics']
+    if 'training_metrics' in update:
+        training_state['training_metrics'] = update['training_metrics']
     
     if update['status'] == 'error':
         training_state.update({'is_training': False, 'status': 'failed', 'error': update['message']})
@@ -591,7 +583,8 @@ def get_data_info():
                 'training_period': TRAINING_CONFIG['optimal_training_period'],
                 'reward_weights': OPTIMAL_REWARD_WEIGHTS
             },
-            'backend_version': '1.0.0',
+            'approach_presets': APPROACH_PRESETS,
+            'backend_version': VERSION,
             'timestamp': datetime.now().isoformat()
         })
     except Exception as e:
@@ -801,6 +794,11 @@ def start_training():
                 'message': 'At least 2 stations and 1 training step are needed; the seed must be a whole number'
             }), 400
         
+        try:
+            resolve_approach(config.get('approach'))
+        except ValueError as e:
+            return jsonify({'error': 'Invalid learning approach', 'message': str(e)}), 400
+        
         # Validate reward weights
         reward_weights = config.get('rewardWeights', {})
         expected_weight_keys = [
@@ -888,33 +886,7 @@ def start_training():
 @app.route('/api/training/status', methods=['GET'])
 def get_training_status():
     """Get current training status and progress."""
-    # Process training metrics for frontend
-    training_metrics = training_state.get('training_metrics', {})
-    processed_metrics = {}
-    
-    if training_metrics:
-        timesteps = training_metrics.get('timesteps', [])
-        if timesteps:
-            processed_metrics = {
-                'timesteps': timesteps,
-                'rewards': training_metrics.get('rewards', [0] * len(timesteps)),
-                'trip_success_rate': training_metrics.get('trip_success_rate', [0] * len(timesteps)),
-                'distribution_error': training_metrics.get('distribution_error', [0] * len(timesteps)),
-                'bikes_moved': training_metrics.get('bikes_moved', [0] * len(timesteps)),
-                'empty_stations': training_metrics.get('empty_stations', [0] * len(timesteps)),
-                'full_stations': training_metrics.get('full_stations', [0] * len(timesteps))
-            }
-            
-            # Ensure all arrays have the same length as timesteps
-            base_length = len(timesteps)
-            for key, values in processed_metrics.items():
-                if key != 'timesteps':
-                    if len(values) < base_length:
-                        # A metric that was never recorded stays empty (None), not zero
-                        last_val = values[-1] if values else None
-                        values.extend([last_val] * (base_length - len(values)))
-                    elif len(values) > base_length:
-                        processed_metrics[key] = values[:base_length]
+    training_metrics = training_state.get('training_metrics') or {}
     
     return jsonify({
         'isTraining': training_state['is_training'],
@@ -922,11 +894,11 @@ def get_training_status():
         'results': training_state.get('results'),
         'logs': training_state.get('log_messages', []),
         'metrics': training_state.get('metrics', {}),
-        'training_metrics': processed_metrics,
+        'training_metrics': training_metrics,
         'status': training_state['status'],
         'error': training_state['error'],
         'message': training_state.get('log_messages', [''])[-1] if training_state.get('log_messages') else 'No status available',
-        'has_valid_metrics': bool(processed_metrics.get('timesteps'))
+        'has_valid_metrics': bool(training_metrics.get('timesteps'))
     })
 
 @app.route('/api/training/cancel', methods=['POST'])
@@ -946,55 +918,46 @@ def cancel_training():
     logger.info("Training cancelled by user")
     return jsonify({'message': 'Training cancelled'})
 
-def create_test_environment(training_setup, start_date, end_date):
-    """Create an environment for the given days with the stations and rewards from training."""
-    bike_counts_path = get_data_file_path('stations.json')
-    station_info_path = get_data_file_path('output_1.json')
-    
-    grouped_trips, grouped_bikes, station_uids, station_capacity_map, station_attrs, weather_data, station_hourly_patterns = (
-        load_and_process_data_with_date_range(
-            json_trips_path=get_data_file_path('trips.json'),
-            json_bike_counts_path=bike_counts_path,
-            station_capacity_map=build_station_capacity_mapping(bike_counts_path, station_info_path),
-            station_attributes_path=get_data_file_path('attributes.geojson'),
-            start_date=start_date,
-            end_date=end_date,
-            max_bikes_users=training_setup['max_bikes_users'],
-            station_uids=training_setup['station_uids']
-        )
-    )
-    distance_matrix, _ = build_distance_matrix(station_info_path, station_uids)
-    
-    return BikeSharingEnv(
-        grouped_trips=grouped_trips,
-        grouped_bike_counts=grouped_bikes,
-        station_uids=station_uids,
-        station_capacity=station_capacity_map,
-        station_attributes=station_attrs,
-        weather_data=weather_data,
-        max_bikes=50,
-        time_step_minutes=15,
-        max_episode_length=96,
-        adaptive_targets=True,
-        station_hourly_patterns=station_hourly_patterns,
-        reward_weights=training_setup['reward_weights'],
-        distance_matrix=distance_matrix,
-        station_info_json=station_info_path
-    )
+def get_models_dir():
+    """Folder with the saved trainings."""
+    return os.path.join(DATA_DIR, TRAINED_MODELS_SUBDIR)
+
+@app.route('/api/training/runs', methods=['GET'])
+def get_training_runs():
+    """List finished trainings with their settings and results, also those from before a restart."""
+    runs = []
+    for run in list_runs(get_models_dir()):
+        setup, results = run['setup'], run['results']
+        runs.append({
+            'id': run['id'],
+            'created': results['created'],
+            'setup': {
+                'stations': len(setup['station_uids']),
+                **{name: value for name, value in setup.items() if name != 'station_uids'}
+            },
+            'results': {
+                'success_rate': results['success_rate_eval'],
+                'avg_reward': results['mean_reward'],
+                'bikes_per_day': results['avg_bikes_moved'],
+                'training_time_seconds': results['training_duration']
+            },
+            'tests': run['tests']
+        })
+    return jsonify({'runs': runs})
 
 @app.route('/api/training/compare_models', methods=['POST'])
 @check_static_data_loaded
 def compare_models():
-    """Compare baseline model vs user trained model."""
-    if not training_state.get('results') or not training_state['results'].get('model_path'):
+    """Test a trained model and the reference strategies on every day of the testing period."""
+    request_data = request.get_json(silent=True) or {}
+    run_id = request_data.get('run') or (training_state.get('results') or {}).get('run')
+    if not run_id:
         return jsonify({'error': 'No trained model available for comparison'}), 400
     
-    model_path = training_state['results']['model_path']
+    run = find_run(get_models_dir(), run_id)
+    if run is None:
+        return jsonify({'error': 'Trained model not found', 'run': run_id}), 404
     
-    if not os.path.exists(model_path):
-        return jsonify({'error': 'Trained model file not found'}), 404
-    
-    request_data = request.get_json(silent=True) or {}
     test_period = request_data.get('testPeriod') or TRAINING_CONFIG['test_period']
     start_date, end_date = test_period.get('start'), test_period.get('end')
     error_msg = check_period(start_date, end_date)
@@ -1002,52 +965,51 @@ def compare_models():
         return jsonify({'error': 'Invalid testing period', 'message': error_msg}), 400
     
     try:
-        # The stations, bikes and rewards come from the training run, not from the current form,
-        # which may have been changed since then
-        setup = load_training_setup(model_path)
-        logger.info(f"Comparing baseline vs user trained model: {len(setup['station_uids'])} stations, "
-                    f"period {start_date} to {end_date}")
+        # The stations, bikes, rewards and learning approach come from the training run, not from the
+        # current form, which may have been changed since then
+        setup = run['setup']
+        comparison, simulation = compare_with_references(run['path'], start_date, end_date)
+        test_configuration = {
+            'start_date': start_date,
+            'end_date': end_date,
+            'days': len(simulation.episode_starts),
+            'n_stations': simulation.num_stations,
+            'max_bikes_users': setup['max_bikes_users'],
+            'reward_weights': setup['reward_weights'],
+            'approach': setup['approach']
+        }
         
-        env = create_test_environment(setup, start_date, end_date)
-        comparison_results = compare_models_baseline_vs_user(model_path, env, seed=setup['seed'])
+        save_test(run, f'{start_date} to {end_date}', {
+            'days': test_configuration['days'],
+            'strategies': {key: {
+                'success_rate': strategy['success_rate'],
+                'avg_reward': strategy['avg_reward'],
+                'bikes_per_day': strategy['avg_relocations_per_episode'],
+                'moves_per_day': strategy['moves_per_episode'],
+                'avg_distance': strategy['avg_distance']
+            } for key, strategy in comparison.items()}
+        })
         
-        # Add detailed comparison analysis
-        baseline = comparison_results['baseline']
-        user = comparison_results['user']
-        success_improvement = user['success_rate'] - baseline['success_rate']
-        distance_change = baseline['avg_distance'] - user['avg_distance']
+        def improvement(reference, metric='success_rate'):
+            return round(comparison['user'][metric] - comparison[reference][metric], 2)
         
-        comparison_results['improvement_analysis'] = {
-            'success_rate_improvement': round(success_improvement, 2),
-            'success_rate_improvement_pct': round((success_improvement / max(baseline['success_rate'], 0.1)) * 100, 1),
-            'reward_improvement': round(user['avg_reward'] - baseline['avg_reward'], 2),
-            'distance_efficiency_improvement': round(distance_change / max(baseline['avg_distance'], 0.1) * 100, 1),
-            'baseline_avg_distance': round(baseline['avg_distance'], 2),
-            'user_avg_distance': round(user['avg_distance'], 2),
-            'is_better': success_improvement > 0,
-            'performance_category': (
-                'Excellent' if success_improvement > 15 else 
-                'Good' if success_improvement > 5 else
-                'Fair' if success_improvement > 0 else 
-                'Needs Improvement'
-            ),
-            'comparison_fairness': 'Same parameters used for both models'
+        improvement_analysis = {
+            # Successful trips in percentage points, compared with random decisions and with the other references
+            'success_rate_improvement': improvement('baseline'),
+            'success_rate_improvement_over_no_moves': improvement('no_moves'),
+            'success_rate_improvement_over_rule': improvement('rule'),
+            'success_rate_improvement_over_rule_forecast': improvement('rule_forecast'),
+            'reward_improvement': improvement('baseline', 'avg_reward')
         }
         
         return jsonify({
             'status': 'success',
-            'comparison': comparison_results,
-            'test_configuration': {
-                'start_date': start_date,
-                'end_date': end_date,
-                'days': len(env.episode_starts),
-                'n_stations': len(setup['station_uids']),
-                'max_bikes_users': setup['max_bikes_users'],
-                'reward_weights': setup['reward_weights']
-            },
+            'run': run['id'],
+            'comparison': {**comparison, 'improvement_analysis': improvement_analysis},
+            'test_configuration': test_configuration,
             'primary_metric': 'success_rate',
             'message': 'Model comparison completed with identical parameters',
-            'fairness_note': 'Both models tested on identical data and environment setup'
+            'fairness_note': 'All strategies tested on identical data and environment setup'
         })
         
     except Exception as e:
@@ -1059,13 +1021,28 @@ def compare_models():
 
 @app.route('/api/model/download', methods=['GET'])
 def download_model():
-    """Download trained model file."""
+    """Download a trained model.
+
+    ?run= gives an archive with everything needed to use the agent: the model, its normalization statistics,
+    settings and results. ?path= gives only the file of the model.
+    """
+    if request.args.get('run'):
+        run = find_run(get_models_dir(), request.args['run'])
+        if run is None:
+            return jsonify({'error': 'Trained model not found'}), 404
+        return send_file(
+            pack_run(run),
+            as_attachment=True,
+            download_name=f"{run['id']}.zip",
+            mimetype='application/zip'
+        )
+    
     model_path = request.args.get('path')
     if not model_path:
-        return jsonify({'error': 'Model path parameter required'}), 400
+        return jsonify({'error': 'The run or path parameter is required'}), 400
     
     # Only models saved by this application can be downloaded, never other files from the disk
-    models_dir = os.path.realpath(os.path.join(DATA_DIR, TRAINED_MODELS_SUBDIR))
+    models_dir = os.path.realpath(get_models_dir())
     model_path = os.path.realpath(model_path)
     if not model_path.startswith(models_dir + os.sep) or not model_path.endswith('.zip'):
         return jsonify({'error': 'Only trained models can be downloaded'}), 403

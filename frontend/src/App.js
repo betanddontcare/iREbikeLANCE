@@ -1,29 +1,25 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Play, Download, BarChart3, Settings, MapPin, Brain, Zap, Database, Cloud, Clock, AlertCircle, CheckCircle, Loader, X, CalendarDays, PauseCircle, TrendingUp, Sliders, RefreshCw } from 'lucide-react';
+import { Play, Download, BarChart3, Settings, MapPin, Zap, Database, Cloud, Clock, AlertCircle, CheckCircle, Loader, X, CalendarDays, PauseCircle, Sliders, RefreshCw } from 'lucide-react';
+import { API_URL, downloadRun, getJson, postJson } from './api';
+import { approachName, describeApproach } from './approach';
+import ApproachConfiguration from './components/ApproachConfiguration';
+import NumberInput from './components/NumberInput';
+import StrategyComparison from './components/StrategyComparison';
+import TrainingCharts from './components/TrainingCharts';
+import TrainingRuns from './components/TrainingRuns';
 
-const API_URL = 'http://localhost:5000';
-
-// Number field that keeps the typed text while it is being edited, so that "-", "0." or an empty field
-// are possible on the way to a number. Only complete numbers reach the application state.
-const NumberInput = ({ value, onChange, integer = false, ...inputProps }) => {
-  const [draft, setDraft] = useState(null); // null when the field is not being edited
-
-  const handleChange = (e) => {
-    setDraft(e.target.value);
-    const number = integer ? parseInt(e.target.value, 10) : parseFloat(e.target.value);
-    if (Number.isFinite(number)) onChange(number);
-  };
-
-  return (
-    <input
-      type="number"
-      {...inputProps}
-      value={draft ?? value}
-      onChange={handleChange}
-      onBlur={() => setDraft(null)}
-    />
-  );
-};
+const REWARD_WEIGHTS = [
+  { key: 'stepPenalty', label: 'Step Penalty', desc: 'Cost per time step' },
+  { key: 'distErrorCoef', label: 'Distribution Error', desc: 'Penalty for bike imbalance' },
+  { key: 'moveCostCoef', label: 'Move Cost', desc: 'Cost per bike moved' },
+  { key: 'emptyStationPenalty', label: 'Empty Station Penalty', desc: 'Penalty for empty stations' },
+  { key: 'fullStationPenalty', label: 'Full Station Penalty', desc: 'Penalty for full stations' },
+  { key: 'tripFailurePenalty', label: 'Trip Failure Penalty', desc: 'Penalty for failed trips' },
+  { key: 'diversityBonus', label: 'Diversity Bonus', desc: 'Reward for route diversity' },
+  { key: 'successfulTripBonus', label: 'Success Bonus', desc: 'Reward for successful trips' },
+  { key: 'proactiveBonus', label: 'Proactive Bonus', desc: 'Reward for demand anticipation' },
+  { key: 'distanceCostFactor', label: 'Distance Cost', desc: 'Cost per km traveled' }
+];
 
 const createBikeIcon = (station) => {
   const bikes = typeof station.bikes === 'number' ? Math.max(0, station.bikes) : 0;
@@ -176,10 +172,15 @@ const BikeRebalancingApp = () => {
   const [dataInfo, setDataInfo] = useState({});
   const [backendLoading, setBackendLoading] = useState(true);
 
-  const [modelComparison, setModelComparison] = useState(null);
-  const [testedPeriod, setTestedPeriod] = useState(null);
+  // Learning approach: the ready-made sets and default values come from the backend
+  const [approach, setApproach] = useState(null);
+
+  // Finished trainings, the shown comparison and the progress of testing several trainings
+  const [runs, setRuns] = useState([]);
+  const [comparison, setComparison] = useState(null);
   const [isComparing, setIsComparing] = useState(false);
-  const [showComparison, setShowComparison] = useState(false);
+  const [testing, setTesting] = useState(null);
+  const comparisonRef = useRef(null);
 
   const [rewardWeights, setRewardWeights] = useState({
     stepPenalty: -0.003,
@@ -199,9 +200,6 @@ const BikeRebalancingApp = () => {
     steps: 100000,
     device: 'auto',
     seed: 42,
-    algorithm: 'PPO',
-    learningRate: 0.0003,
-    batchSize: 64,
     selectedSnapshotTimestamp: '',
     maxBikes: 'all',
   });
@@ -216,7 +214,6 @@ const BikeRebalancingApp = () => {
     timestep: 0, episodes: 0, loss: null, learning_rate: null, ep_rew_mean: null, elapsed_time: 0
   });
   const [trainingCharts, setTrainingCharts] = useState(null);
-  const [modelPath, setModelPath] = useState(null);
   const [canCancelTraining, setCanCancelTraining] = useState(false);
   const [trainingError, setTrainingError] = useState(null);
   const [connectionLost, setConnectionLost] = useState(false);
@@ -262,6 +259,7 @@ const BikeRebalancingApp = () => {
         if (response.ok && isMounted) {
           const info = await response.json(); 
           setDataInfo(info);
+          setApproach(prev => prev || info.approach_presets?.article.settings || null);
           
           // Set optimal defaults from backend
           if (info.optimal_config) {
@@ -460,7 +458,6 @@ const BikeRebalancingApp = () => {
     }
     if (status.status === 'completed') {
       setTrainingResults(status.results);
-      setModelPath(status.results.model_path || null);
     }
     if (status.status === 'failed') {
       setTrainingError(status.error);
@@ -671,14 +668,14 @@ const BikeRebalancingApp = () => {
     setTrainingLogs([`[${new Date().toLocaleTimeString()}] Training process initiated with custom reward weights...`]);
     setTrainingMetrics({ timestep: 0, episodes: 0, loss: null, learning_rate: null, ep_rew_mean: null, elapsed_time: 0 });
     setTrainingCharts(null);
-    setModelPath(null);
-    setShowComparison(false); // Hide any previous comparison
+    setComparison(null); // Hide any previous comparison
 
     const configPayload = {
       ...trainingConfig,
       trainingDateRange,
       selectedSnapshotTimestamp: selectedDateTime,
-      rewardWeights: rewardWeights  // Include custom reward weights
+      rewardWeights: rewardWeights,  // Include custom reward weights
+      ...(approach && { approach })
     };
     console.log("Starting training with config payload:", configPayload);
 
@@ -731,45 +728,19 @@ const BikeRebalancingApp = () => {
     }
   };
 
-  const downloadModel = async () => {
-    if (!modelPath) { 
-      alert("Model path is not available for download."); 
-      return; 
-    }
-    console.log("Attempting to download model from path:", modelPath);
-    setTrainingLogs(prev => [...prev, `[${new Date().toLocaleTimeString()}] Preparing model download...`]);
+  const downloadModel = async (runId) => {
     try {
-      const response = await fetch(`${API_URL}/api/model/download?path=${encodeURIComponent(modelPath)}`);
-      if (response.ok) {
-        const blob = await response.blob();
-        const url = window.URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.style.display = 'none'; 
-        a.href = url;
-        const disposition = response.headers.get('content-disposition');
-        let filename = `rl_bike_model_${new Date().toISOString().split('T')[0]}.zip`;
-        if (disposition && disposition.includes('filename=')) {
-            const filenameMatch = disposition.match(/filename="?([^"]+)"?/);
-            if (filenameMatch && filenameMatch[1]) {
-                filename = filenameMatch[1];
-            }
-        }
-        a.download = filename;
-        document.body.appendChild(a); 
-        a.click(); 
-        window.URL.revokeObjectURL(url); 
-        a.remove();
-        setTrainingLogs(prev => [...prev, `[${new Date().toLocaleTimeString()}] Model '${filename}' download started.`]);
-      } else {
-        const errData = await response.json().catch(() => ({error: "Failed to parse download error."}));
-        alert(`Failed to download model: ${errData.error || `Server responded with ${response.status}`}`);
-        setTrainingLogs(prev => [...prev, `[${new Date().toLocaleTimeString()}] ERROR downloading model: ${errData.error || response.status}`]);
-      }
+      await downloadRun(runId);
     } catch (error) {
       console.error('Error downloading model:', error);
-      alert('An error occurred during the model download process.');
-      setTrainingLogs(prev => [...prev, `[${new Date().toLocaleTimeString()}] Exception during model download: ${error.message}`]);
+      alert(`Failed to download model. ${error.message}`);
     }
+  };
+
+  const applyPreset = (key) => {
+    const preset = dataInfo.approach_presets[key];
+    setApproach(preset.settings);
+    setTrainingConfig(prev => ({ ...prev, steps: preset.steps }));
   };
 
   const resetToOptimalWeights = () => {
@@ -786,6 +757,13 @@ const BikeRebalancingApp = () => {
       distanceCostFactor: -0.002
     });
     setTrainingLogs(prev => [...prev, `[${new Date().toLocaleTimeString()}] Reset to optimal reward weights from research paper`]);
+  };
+
+  // The lowest or the highest weight with its name
+  const describeExtreme = (choose) => {
+    const value = choose(...Object.values(rewardWeights));
+    const { label } = REWARD_WEIGHTS.find(({ key }) => rewardWeights[key] === value);
+    return `${Math.abs(value).toFixed(3)} (${label.toLowerCase()})`;
   };
 
   const renderRewardWeightsConfiguration = () => (
@@ -805,18 +783,7 @@ const BikeRebalancingApp = () => {
       </div>
       
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        {[
-          { key: 'stepPenalty', label: 'Step Penalty', desc: 'Cost per time step' },
-          { key: 'distErrorCoef', label: 'Distribution Error', desc: 'Penalty for bike imbalance' },
-          { key: 'moveCostCoef', label: 'Move Cost', desc: 'Cost per bike moved' },
-          { key: 'emptyStationPenalty', label: 'Empty Station Penalty', desc: 'Penalty for empty stations' },
-          { key: 'fullStationPenalty', label: 'Full Station Penalty', desc: 'Penalty for full stations' },
-          { key: 'tripFailurePenalty', label: 'Trip Failure Penalty', desc: 'Penalty for failed trips' },
-          { key: 'diversityBonus', label: 'Diversity Bonus', desc: 'Reward for route diversity' },
-          { key: 'successfulTripBonus', label: 'Success Bonus', desc: 'Reward for successful trips' },
-          { key: 'proactiveBonus', label: 'Proactive Bonus', desc: 'Reward for demand anticipation' },
-          { key: 'distanceCostFactor', label: 'Distance Cost', desc: 'Cost per km traveled' }
-        ].map(({ key, label, desc }) => (
+        {REWARD_WEIGHTS.map(({ key, label, desc }) => (
           <div key={key} className="space-y-1">
             <label className="block text-sm font-medium text-gray-700">
               {label}
@@ -837,8 +804,8 @@ const BikeRebalancingApp = () => {
         <div className="text-xs text-gray-600 grid grid-cols-2 gap-2">
           <div>• Penalties: {Object.entries(rewardWeights).filter(([k, v]) => v < 0).length} negative weights</div>
           <div>• Bonuses: {Object.entries(rewardWeights).filter(([k, v]) => v > 0).length} positive weights</div>
-          <div>• Main penalty: {Math.abs(Math.min(...Object.values(rewardWeights))).toFixed(3)} (trip failures)</div>
-          <div>• Main bonus: {Math.max(...Object.values(rewardWeights)).toFixed(3)} (diversity)</div>
+          <div>• Main penalty: {describeExtreme(Math.min)}</div>
+          <div>• Main bonus: {describeExtreme(Math.max)}</div>
         </div>
       </div>
     </div>
@@ -931,6 +898,7 @@ const BikeRebalancingApp = () => {
             <div>• {trainingConfig.numStations} stations will be analyzed</div>
             <div>• {trainingConfig.maxBikes === 'all' ? 'All' : trainingConfig.maxBikes} bikes will be used</div>
             <div>• Training for {trainingConfig.steps.toLocaleString()} steps</div>
+            {approach && <div>• Approach: {approachName(approach, dataInfo.approach_presets)} ({describeApproach(approach)})</div>}
             <div>• Training period: {trainingDateRange.start} to {trainingDateRange.end}</div>
             <div>• Test period: {testingDateRange.start} to {testingDateRange.end}</div>
             <div>• Success metric: Trip completion rate optimization</div>
@@ -1064,388 +1032,77 @@ const BikeRebalancingApp = () => {
     </div>
   );
 
-  // Compare the trained model with the baseline on the testing period. The backend takes the stations,
-  // bikes and reward weights from the training itself, so later changes in the form do not matter.
-  const compareModels = async () => {
-    if (!trainingResults?.model_path) {
-      alert('No trained model available for comparison');
-      return;
-    }
-    
-    setIsComparing(true);
-    setModelComparison(null);
-    
+  const loadRuns = async () => {
     try {
-      const response = await fetch(`${API_URL}/api/training/compare_models`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ testPeriod: testingDateRange }),
-      });
-      
-      if (response.ok) {
-        const data = await response.json();
-        console.log('Comparison results:', data);
-        setModelComparison(data.comparison);
-        setTestedPeriod(data.test_configuration);
-        setShowComparison(true);
-      } else {
-        const errorData = await response.json().catch(() => ({ error: 'Unknown error' }));
-        console.error('Comparison failed:', errorData);
-        alert(`Failed to compare models. ${[errorData.error, errorData.message].filter(Boolean).join('. ')}`);
-      }
+      const answer = await getJson('training/runs');
+      setRuns(answer.runs);
+    } catch (error) {
+      console.error('Error loading finished trainings:', error);
+    }
+  };
+
+  // The list grows after each training
+  useEffect(() => {
+    if (!backendLoading && !isTraining) loadRuns();
+  }, [backendLoading, isTraining]);
+
+  // Test a trained agent and the reference strategies on the testing period. The backend takes the stations,
+  // bikes, rewards and approach from the training itself, so later changes in the form do not matter.
+  const testRun = (runId) => postJson('training/compare_models', { run: runId, testPeriod: testingDateRange });
+
+  const compareModels = async (runId, title) => {
+    setIsComparing(true);
+    try {
+      const answer = await testRun(runId);
+      console.log('Comparison results:', answer);
+      setComparison({ ...answer, title });
+      loadRuns();
     } catch (error) {
       console.error('Error comparing models:', error);
-      alert('Error comparing models. Check console for details.');
+      alert(`Failed to compare models. ${error.message}`);
     } finally {
       setIsComparing(false);
     }
   };
 
-  // FIXED: Enhanced training charts with better distribution error handling
-  const renderTrainingChartsDisplay = () => {
-    if (!trainingCharts || !trainingCharts.timesteps || trainingCharts.timesteps.length === 0) {
-      return (
-        <div className="mt-6 bg-white rounded-lg shadow p-6">
-          <h3 className="text-lg font-semibold mb-4 flex items-center">
-            <TrendingUp className="h-5 w-5 mr-2 text-green-600" />
-            Training Progress Charts
-          </h3>
-          <div className="text-center text-gray-500 py-8">
-            <Loader className="h-8 w-8 mx-auto mb-3 animate-spin" />
-            <p>Training metrics will appear here during training...</p>
-          </div>
-        </div>
-      );
+  const testAllRuns = async (untested) => {
+    try {
+      for (let done = 0; done < untested.length; done++) {
+        setTesting({ done, all: untested.length });
+        await testRun(untested[done].id);
+      }
+    } catch (error) {
+      console.error('Error testing trainings:', error);
+      alert(`Failed to test the trainings. ${error.message}`);
+    } finally {
+      setTesting(null);
+      loadRuns();
     }
-
-    return (
-      <div className="mt-6 bg-white rounded-lg shadow p-6">
-        <h3 className="text-lg font-semibold mb-4 flex items-center">
-          <TrendingUp className="h-5 w-5 mr-2 text-green-600" />
-          Training Progress Charts
-          <span className="ml-3 text-sm text-gray-500">({trainingCharts.timesteps.length} data points)</span>
-        </h3>
-        
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-          {/* Success Rate Chart */}
-          <div className="bg-gray-50 p-4 rounded-lg">
-            <h4 className="font-medium text-gray-800 mb-4 text-center">Trip Success Rate Over Time</h4>
-            <div className="h-32 flex items-end space-x-1 justify-center">
-              {trainingCharts.trip_success_rate && trainingCharts.trip_success_rate.slice(-20).map((rate, idx) => (
-                <div
-                  key={idx}
-                  className="bg-green-500 w-2 rounded-t"
-                  style={{ height: `${Math.max(rate * 1.2, 5)}%` }}
-                  title={`${rate.toFixed(1)}%`}
-                />
-              ))}
-            </div>
-            <div className="text-xs text-gray-500 mt-2 text-center">
-              Latest: {trainingCharts.trip_success_rate?.[trainingCharts.trip_success_rate.length - 1]?.toFixed(1) || 'N/A'}%
-            </div>
-          </div>
-
-          {/* Reward Chart */}
-          <div className="bg-gray-50 p-4 rounded-lg">
-            <h4 className="font-medium text-gray-800 mb-4 text-center">Average Reward</h4>
-            <div className="h-32 flex items-end space-x-1 justify-center">
-              {trainingCharts.rewards && trainingCharts.rewards.slice(-20).map((reward, idx) => {
-                const normalizedHeight = Math.max((reward + 20) * 2, 5); // Normalize negative rewards for display
-                return (
-                  <div
-                    key={idx}
-                    className={`w-2 rounded-t ${reward >= 0 ? 'bg-blue-500' : 'bg-red-400'}`}
-                    style={{ height: `${normalizedHeight}%` }}
-                    title={`${reward.toFixed(2)}`}
-                  />
-                );
-              })}
-            </div>
-            <div className="text-xs text-gray-500 mt-2 text-center">
-              Latest: {trainingCharts.rewards?.[trainingCharts.rewards.length - 1]?.toFixed(2) || 'N/A'}
-            </div>
-          </div>
-
-          {/* Bikes Moved Chart */}
-          <div className="bg-gray-50 p-4 rounded-lg">
-            <h4 className="font-medium text-gray-800 mb-4 text-center">Bikes Moved Per Episode</h4>
-            <div className="h-32 flex items-end space-x-1 justify-center">
-              {trainingCharts.bikes_moved && trainingCharts.bikes_moved.slice(-20).map((moved, idx) => (
-                <div
-                  key={idx}
-                  className="bg-purple-500 w-2 rounded-t"
-                  style={{ height: `${Math.max(moved, 5)}%` }}
-                  title={`${moved} bikes`}
-                />
-              ))}
-            </div>
-            <div className="text-xs text-gray-500 mt-2 text-center">
-              Latest: {trainingCharts.bikes_moved?.[trainingCharts.bikes_moved.length - 1] || 'N/A'} bikes
-            </div>
-          </div>
-
-          {/* Distribution Error Chart - FIXED to show actual values */}
-          <div className="bg-gray-50 p-4 rounded-lg">
-            <h4 className="font-medium text-gray-800 mb-4 text-center">Distribution Error</h4>
-            <div className="h-32 flex items-end space-x-1 justify-center">
-              {trainingCharts.distribution_error && trainingCharts.distribution_error.slice(-20).map((error, idx) => {
-                const errorData = trainingCharts.distribution_error.slice(-20);
-                const maxError = Math.max(...errorData.filter(e => e !== null && e !== undefined));
-                
-                // If error is null/undefined, skip this bar
-                if (error === null || error === undefined) {
-                  return <div key={idx} className="w-2" />;
-                }
-                
-                let height;
-                if (maxError === 0 || maxError < 0.0001) {
-                  // All values are very small
-                  height = error === 0 ? 10 : 20;
-                } else {
-                  // Scale relative to max, ensure minimum visibility
-                  height = Math.max((error / maxError) * 80, 5);
-                }
-                
-                // Color coding based on error level
-                let colorClass = 'bg-orange-500';
-                if (error === 0) colorClass = 'bg-green-400';
-                else if (error < 0.01) colorClass = 'bg-yellow-400';
-                else if (error < 0.05) colorClass = 'bg-orange-400';
-                else colorClass = 'bg-red-500';
-                
-                return (
-                  <div
-                    key={idx}
-                    className={`${colorClass} w-2 rounded-t transition-all duration-200`}
-                    style={{ height: `${height}%` }}
-                    title={`Error: ${error.toFixed(6)}`}
-                  />
-                );
-              })}
-            </div>
-            <div className="text-xs text-gray-500 mt-2 text-center">
-              Latest: {(() => {
-                const latestError = trainingCharts.distribution_error?.[trainingCharts.distribution_error.length - 1];
-                if (latestError === null || latestError === undefined) return 'N/A';
-                return latestError === 0 ? '0.000000' : latestError.toFixed(6);
-              })()}
-              {trainingCharts.distribution_error?.[trainingCharts.distribution_error.length - 1] === 0 && 
-                <span className="ml-1 text-green-600 font-medium">✓ Perfect Balance</span>
-              }
-            </div>
-          </div>
-        </div>
-      </div>
-    );
   };
 
-  // IMPROVED: Enhanced model comparison display
-  const renderModelComparison = () => {
-    if (!modelComparison) return null;
+  // The comparison appears above the list of trainings, so bring it into view
+  useEffect(() => {
+    if (comparison) comparisonRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+  }, [comparison]);
 
-    const models = ['baseline', 'user'];
-    const modelData = models.map(key => modelComparison[key]).filter(Boolean);
-
-    return (
-      <div className="mt-8 bg-white rounded-lg shadow-xl p-6">
-        <div className="flex items-center justify-between mb-6">
-          <h3 className="text-xl font-semibold flex items-center text-gray-800">
-            <BarChart3 className="h-6 w-6 mr-2 text-purple-600" />
-            Baseline vs Your Model Comparison
-            <span className="ml-3 text-sm text-gray-500">(Same Parameters)</span>
-          </h3>
-          <button 
-            onClick={() => setShowComparison(false)}
-            className="text-gray-500 hover:text-gray-700"
-          >
-            <X className="h-5 w-5" />
-          </button>
-        </div>
-
-        {/* Fair Comparison Notice */}
-        <div className="mb-6 p-3 bg-blue-50 rounded-lg border border-blue-200">
-          <div className="flex items-center text-blue-800 text-sm">
-            <CheckCircle className="h-4 w-4 mr-2" />
-            <span className="font-medium">Fair Comparison:</span>
-            <span className="ml-1">Both models tested with identical parameters and data</span>
-          </div>
-        </div>
-
-        {/* Comparison Table */}
-        <div className="overflow-x-auto mb-8">
-          <table className="w-full border-collapse border border-gray-200 rounded-lg">
-            <thead>
-              <tr className="bg-gray-50">
-                <th className="border border-gray-200 px-4 py-3 text-left font-semibold text-gray-700">Model</th>
-                <th className="border border-gray-200 px-4 py-3 text-center font-semibold text-gray-700">Success Rate ⭐</th>
-                <th className="border border-gray-200 px-4 py-3 text-center font-semibold text-gray-700">Avg Reward</th>
-                <th className="border border-gray-200 px-4 py-3 text-center font-semibold text-gray-700">Total Relocations</th>
-                <th className="border border-gray-200 px-4 py-3 text-center font-semibold text-gray-700">Avg Distance</th>
-              </tr>
-            </thead>
-            <tbody>
-              {modelData.map((model, idx) => {
-                const isUser = model.name.includes('Your');
-                const isBest = modelData.length > 1 && model.success_rate === Math.max(...modelData.map(m => m.success_rate));
-                
-                return (
-                  <tr key={idx} className={`${isUser ? 'bg-blue-50' : ''} ${isBest ? 'ring-2 ring-green-300' : ''}`}>
-                    <td className="border border-gray-200 px-4 py-3">
-                      <div>
-                        <div className="font-medium text-gray-900">{model.name}</div>
-                        <div className="text-sm text-gray-500">{model.description}</div>
-                      </div>
-                    </td>
-                    <td className="border border-gray-200 px-4 py-3 text-center">
-                      <span className={`font-mono text-lg ${model.success_rate > 50 ? 'text-green-600' : model.success_rate > 20 ? 'text-yellow-600' : 'text-red-600'}`}>
-                        {model.success_rate.toFixed(1)}%
-                      </span>
-                      {isBest && <span className="ml-2 text-xs bg-green-100 text-green-800 px-2 py-1 rounded-full">BEST</span>}
-                    </td>
-                    <td className="border border-gray-200 px-4 py-3 text-center">
-                      <span className={`font-mono ${model.avg_reward > -20 ? 'text-green-600' : 'text-red-600'}`}>
-                        {model.avg_reward.toFixed(1)}
-                      </span>
-                    </td>
-                    <td className="border border-gray-200 px-4 py-3 text-center font-mono text-gray-700">
-                      {model.total_relocations}
-                    </td>
-                    <td className="border border-gray-200 px-4 py-3 text-center">
-                      <span className={`font-mono text-sm ${
-                        isUser ? 'text-green-600' : 'text-red-600'
-                      }`}>
-                        {model.avg_distance?.toFixed(2) || 'N/A'} km
-                      </span>
-                      <div className="text-xs text-gray-500 mt-1">
-                        {isUser ? 'Optimized' : 'Random'}
-                      </div>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-
-        {/* Performance Analysis */}
-        <div className="space-y-6">
-          <h4 className="text-lg font-semibold text-gray-800 flex items-center">
-            <MapPin className="h-5 w-5 mr-2 text-indigo-600" />
-            Performance Analysis
-          </h4>
-          
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            {modelData.map((model, idx) => (
-              <div key={idx} className="bg-gray-50 rounded-lg p-4 border">
-                <h5 className="font-medium text-gray-800 mb-3 text-center">{model.name}</h5>
-                
-                <div className="bg-white rounded border h-64 p-3 overflow-y-auto">
-                  <div className="text-xs text-gray-600 mb-2">Recent Decisions:</div>
-                  {model.decisions && model.decisions.length > 0 ? (
-                    <div className="space-y-2">
-                      {model.decisions.slice(0, 8).map((decision, didx) => (
-                        <div key={didx} className="flex items-center justify-between text-xs bg-gray-50 p-2 rounded">
-                          <div className="flex-1">
-                            <div className="font-mono text-gray-800">
-                              {decision.from_station} → {decision.to_station}
-                            </div>
-                            <div className="text-gray-600">
-                              {decision.bikes_moved} bikes, {decision.distance?.toFixed(1)}km
-                            </div>
-                          </div>
-                          <div className={`px-2 py-1 rounded text-xs ${
-                            decision.efficiency === 'Random' ? 'bg-red-100 text-red-700' :
-                            'bg-blue-100 text-blue-700'
-                          }`}>
-                            {decision.efficiency}
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  ) : (
-                    <div className="text-gray-500 text-center py-8">No decisions recorded</div>
-                  )}
-                </div>
-                
-                <div className="mt-3 grid grid-cols-2 gap-2 text-xs">
-                  <div className="bg-white p-2 rounded text-center">
-                    <div className="text-gray-500">Success Rate</div>
-                    <div className="font-bold text-gray-700">{model.success_rate.toFixed(1)}%</div>
-                  </div>
-                  <div className="bg-white p-2 rounded text-center">
-                    <div className="text-gray-500">Relocations</div>
-                    <div className="font-bold text-gray-700">{model.total_relocations}</div>
-                  </div>
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-
-        {/* Results Summary */}
-        <div className="mt-6 p-4 bg-blue-50 rounded-lg border border-blue-200">
-          <h5 className="font-medium text-blue-800 mb-2">
-            Test Results Summary ({testedPeriod.start_date} to {testedPeriod.end_date}, days tested: {testedPeriod.days}):
-          </h5>
-          <div className="text-sm text-blue-700 space-y-1">
-            {(() => {
-              if (modelData.length < 2) return <div>• Not enough models to compare</div>;
-              
-              const userModel = modelData.find(m => m.name.includes('Your'));
-              const baselineModel = modelData.find(m => m.name.includes('Baseline'));
-              
-              const insights = [];
-              
-              if (userModel && baselineModel) {
-                const successImprovement = userModel.success_rate - baselineModel.success_rate;
-                const rewardImprovement = userModel.avg_reward - baselineModel.avg_reward;
-                
-                insights.push(`✅ Success rate: ${userModel.success_rate.toFixed(1)}% vs ${baselineModel.success_rate.toFixed(1)}% baseline (${successImprovement > 0 ? '+' : ''}${successImprovement.toFixed(1)}pp)`);
-                insights.push(`📈 Reward improvement: ${rewardImprovement > 0 ? '+' : ''}${rewardImprovement.toFixed(1)} points`);
-                
-                if (successImprovement > 15) {
-                  insights.push(`🎯 Excellent performance! Your model significantly outperforms random decisions`);
-                } else if (successImprovement > 5) {
-                  insights.push(`👍 Good improvement over baseline, your model learned effective strategies`);
-                } else if (successImprovement > 0) {
-                  insights.push(`📊 Modest improvement - consider longer training or tuning reward weights`);
-                } else {
-                  insights.push(`⚠️ Model underperforming baseline - try different reward weights or more training steps`);
-                }
-              }
-              
-              const bestModel = modelData.reduce((best, current) => 
-                current.success_rate > best.success_rate ? current : best
-              );
-              insights.push(`🏆 Best performing model: ${bestModel.name} (${bestModel.success_rate.toFixed(1)}% success rate)`);
-              
-              return insights.map((insight, i) => <div key={i}>• {insight}</div>);
-            })()}
-          </div>
-        </div>
-      </div>
-    );
-  };
-  
   const renderTrainingResults = () => {
     if (!trainingResults) return null;
-    const trainingTimeMinutes = trainingResults.training_time_seconds != null ? (trainingResults.training_time_seconds / 60).toFixed(1) : 'N/A';
     
     // Focus on key metrics with success rate as primary
     const displayMetrics = [
-        { label: "Success Rate", value: trainingResults.success_rate, unit: '%', color: "green", primary: true },
-        { label: "Avg Reward", value: trainingResults.avg_evaluation_reward, unit: '', color: "blue" },
-        { label: "Bikes Moved per Day", value: trainingResults.total_relocations, unit: '', color: "purple" },
-        { label: "Training Time", value: trainingTimeMinutes, unit: 'min', color: "gray" },
+      { label: "Success Rate in Training", value: trainingResults.success_rate, unit: '%', style: "bg-green-50 border-green-200 ring-2 ring-green-300", ink: "text-green-600", primary: true },
+      { label: "Avg Reward", value: trainingResults.avg_evaluation_reward, unit: '', style: "bg-blue-50 border-blue-200", ink: "text-blue-600" },
+      { label: "Bikes Moved per Day", value: trainingResults.total_relocations, unit: '', style: "bg-purple-50 border-purple-200", ink: "text-purple-600" },
+      { label: "Training Time", value: trainingResults.training_time_seconds / 60, unit: 'min', style: "bg-gray-50 border-gray-200", ink: "text-gray-600" },
     ];
 
     return (
-      <div className="mt-6 bg-white rounded-lg shadow p-6">
-        <div className="flex items-center justify-between mb-6">
+      <div className="bg-white rounded-lg shadow p-6">
+        <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
           <h3 className="text-xl font-semibold flex items-center text-gray-800"> 
             <BarChart3 className="h-5 w-5 mr-2 text-green-600" /> Training Results 
           </h3>
-          <div className="flex space-x-2">
+          <div className="flex flex-wrap gap-2">
             <button 
               onClick={() => setShowResults(!showResults)} 
               className="bg-gray-100 px-3 py-1.5 rounded-md text-sm hover:bg-gray-200 flex items-center shadow-sm"
@@ -1453,57 +1110,60 @@ const BikeRebalancingApp = () => {
               <Zap className="h-4 w-4 mr-1" /> {showResults ? 'Hide' : 'Show'} Details 
             </button>
             <button 
-              onClick={compareModels} 
-              disabled={isComparing}
+              onClick={() => compareModels(trainingResults.run, 'Your last training')} 
+              disabled={isComparing || testing !== null}
               className="bg-purple-600 text-white px-3 py-1.5 rounded-md text-sm hover:bg-purple-700 flex items-center shadow-sm disabled:opacity-50"
             > 
               <BarChart3 className="h-4 w-4 mr-1" /> 
               {isComparing ? 'Comparing...' : 'Compare vs Baseline'}
             </button>
-            {modelPath && ( 
-              <button 
-                onClick={downloadModel} 
-                className="bg-green-600 text-white px-3 py-1.5 rounded-md text-sm hover:bg-green-700 flex items-center shadow-sm"
-              > 
-                <Download className="h-4 w-4 mr-1" /> Download Model 
-              </button> 
-            )}
+            <button 
+              onClick={() => downloadModel(trainingResults.run)} 
+              className="bg-green-600 text-white px-3 py-1.5 rounded-md text-sm hover:bg-green-700 flex items-center shadow-sm"
+            > 
+              <Download className="h-4 w-4 mr-1" /> Download Model 
+            </button> 
           </div>
         </div>
 
         <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-6 text-center">
-          {displayMetrics.map(metric => (
-            (metric.value !== null && metric.value !== undefined && metric.value !== "N/A") && 
-            <div key={metric.label} className={`bg-${metric.color}-50 p-4 rounded-lg border border-${metric.color}-200 shadow ${metric.primary ? 'ring-2 ring-green-300' : ''}`}>
-              <div className={`text-3xl font-bold text-${metric.color}-600 ${metric.primary ? 'text-4xl' : ''}`}>
-                {typeof metric.value === 'number' ? metric.value.toFixed(1) : metric.value}
-                {metric.unit && <span className="text-lg ml-1">{metric.unit}</span>}
+          {displayMetrics.map(({ label, value, unit, style, ink, primary }) => (
+            <div key={label} className={`p-4 rounded-lg border shadow ${style}`}>
+              <div className={`font-bold ${ink} ${primary ? 'text-4xl' : 'text-3xl'}`}>
+                {value.toFixed(1)}
+                {unit && <span className="text-lg ml-1">{unit}</span>}
               </div>
-              <div className={`text-sm text-gray-600 mt-1 ${metric.primary ? 'font-medium' : ''}`}>{metric.label}</div>
-              {metric.primary && <div className="text-xs text-green-600 mt-1">Primary Metric</div>}
+              <div className={`text-sm text-gray-600 mt-1 ${primary ? 'font-medium' : ''}`}>{label}</div>
+              {primary && <div className="text-xs text-green-600 mt-1">Primary Metric</div>}
             </div>
           ))}
         </div>
 
-        {modelPath && (
-          <div className="mb-4 p-3 bg-blue-50 rounded-lg border border-blue-200 shadow-sm">
-            <div className="flex items-center justify-between">
-              <div> 
-                <div className="font-medium text-blue-800">Trained Model Ready</div> 
-                <div className="text-sm text-blue-700 truncate"> 
-                  Path: <code className="bg-blue-100 px-1 py-0.5 rounded text-xs">{modelPath}</code> 
-                </div> 
-              </div>
-              <Zap className="h-6 w-6 text-blue-500" />
-            </div>
-          </div>
+        {showResults && (
+          <dl className="mb-6 p-4 bg-gray-50 rounded-lg border text-sm text-gray-700 grid grid-cols-1 md:grid-cols-[max-content_1fr] gap-x-6 gap-y-1">
+            {[
+              ['Approach', describeApproach(trainingResults.approach)],
+              ['Training steps', trainingResults.total_timesteps_run.toLocaleString()],
+              ['Evaluation', `${trainingResults.num_eval_episodes} days of the training period, reward ${trainingResults.avg_evaluation_reward.toFixed(1)} ± ${trainingResults.std_evaluation_reward.toFixed(1)} per day`],
+              ['Reward weights', Object.entries(trainingResults.reward_weights_used).map(([name, value]) => `${name.replace(/_/g, ' ')} ${value}`).join(', ')]
+            ].map(([label, value]) => (
+              <React.Fragment key={label}>
+                <dt className="font-medium text-gray-800">{label}</dt>
+                <dd>{value}</dd>
+              </React.Fragment>
+            ))}
+          </dl>
         )}
-        
-        {/* Training Charts */}
-        {renderTrainingChartsDisplay()}
-        
-        {/* Model Comparison */}
-        {showComparison && renderModelComparison()}
+
+        <div className="p-3 bg-blue-50 rounded-lg border border-blue-200 shadow-sm flex items-center justify-between">
+          <div className="min-w-0"> 
+            <div className="font-medium text-blue-800">Trained Model Ready</div> 
+            <div className="text-sm text-blue-700 truncate"> 
+              Path: <code className="bg-blue-100 px-1 py-0.5 rounded text-xs">{trainingResults.model_path}</code> 
+            </div> 
+          </div>
+          <Zap className="h-6 w-6 text-blue-500 flex-shrink-0" />
+        </div>
       </div>
     );
   };
@@ -1649,10 +1309,44 @@ const BikeRebalancingApp = () => {
             </div>
             
             {renderRewardWeightsConfiguration()}
+            {approach && (
+              <ApproachConfiguration
+                approach={approach}
+                presets={dataInfo.approach_presets}
+                onChange={setApproach}
+                onPreset={applyPreset}
+              />
+            )}
             {renderTrainingConfiguration()}
           </aside>
         </div>
-        {trainingResults && renderTrainingResults()}
+        <div className="mt-8 space-y-8">
+          {trainingResults && renderTrainingResults()}
+          {trainingCharts && <TrainingCharts charts={trainingCharts} />}
+          {comparison && (
+            <div ref={comparisonRef} className="scroll-mt-24">
+              <StrategyComparison
+                comparison={comparison.comparison}
+                configuration={comparison.test_configuration}
+                title={comparison.title}
+                stationNames={Object.fromEntries(stations.map(station => [station.id, station.name]))}
+                onClose={() => setComparison(null)}
+              />
+            </div>
+          )}
+          {runs.length > 0 && approach && (
+            <TrainingRuns
+              runs={runs}
+              presets={dataInfo.approach_presets}
+              optimalWeights={dataInfo.optimal_config.reward_weights}
+              period={testingDateRange}
+              testing={isComparing ? { done: 0, all: 1 } : testing}
+              onTestAll={testAllRuns}
+              onCompare={(run) => compareModels(run.id, `${approachName(run.setup.approach, dataInfo.approach_presets)}, ${run.setup.total_timesteps.toLocaleString()} steps, seed ${run.setup.seed}`)}
+              onDownload={downloadModel}
+            />
+          )}
+        </div>
       </main>
     </div>
   );

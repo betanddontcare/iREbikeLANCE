@@ -9,6 +9,9 @@ import tempfile
 import shutil
 from unittest.mock import Mock
 
+import evaluation
+import runs
+
 @pytest.fixture(scope="session")
 def sample_reward_weights():
     """Sample reward weights for testing."""
@@ -97,7 +100,8 @@ def write_small_dataset(directory):
         'trips.json': trips,
         'stations.json': bike_counts,
         'output_1.json': {'stations_data': [
-            {'uid': uid, 'availabilityStatus': {'bikeRacks': racks}, 'geoCoords': {'lat': 52.2 + i / 100, 'lng': 21.0}}
+            {'uid': uid, 'name': f'Plac {uid}', 'availabilityStatus': {'bikeRacks': racks},
+             'geoCoords': {'lat': 52.2 + i / 100, 'lng': 21.0}}
             for i, (uid, racks) in enumerate(stations.items())
         ]},
         'attributes.geojson': {'features': [
@@ -108,9 +112,39 @@ def write_small_dataset(directory):
     for name, content in files.items():
         (directory / name).write_text(json.dumps(content), encoding='utf-8')
     
-    return {name.split('.')[0]: str(directory / name) for name in files}
+    # The temperature is the hour of the day, plus 100 on the last day
+    (directory / 'weather.csv').write_text(''.join(
+        f'{day} {hour:02d}:00,52.2,21.0,{hour + 100 * (day == days[-1])},Cloudy,0.5,12.0\n'
+        for day in days for hour in range(24)
+    ), encoding='utf-8')
+    
+    return {name.split('.')[0]: str(directory / name) for name in [*files, 'weather.csv']}
 
 @pytest.fixture
 def small_dataset(tmp_path):
     """Paths of the small data files, by name."""
     return write_small_dataset(tmp_path)
+
+def use_data_dir(monkeypatch, directory):
+    """Make the application read its data files from the given directory."""
+    for module in ('app', 'evaluation', 'benchmark'):
+        monkeypatch.setattr(f'{module}.get_data_file_path',
+                            lambda name, sub_dir='': os.path.join(directory, sub_dir, name))
+    evaluation._load_test_data.cache_clear()
+
+def save_run(models_dir, run_id, created='2026-01-01T10:00:00', **setup):
+    """Save a finished training without training anything."""
+    run_dir = models_dir / run_id
+    run_dir.mkdir(parents=True)
+    (run_dir / runs.MODEL_FILE).write_bytes(b'model')
+    (run_dir / runs.NORMALIZATION_FILE).write_bytes(b'statistics')
+    runs.save_json(run_dir, runs.SETUP_FILE, {
+        'station_uids': ['800', '900'], 'max_bikes_users': None, 'reward_weights': {'step_penalty': -0.003},
+        'approach': {'algorithm': 'PPO'}, 'start_date': '2023-05-15', 'end_date': '2023-05-16',
+        'total_timesteps': 2048, 'seed': 42, **setup
+    })
+    runs.save_json(run_dir, runs.RESULTS_FILE, {
+        'created': created, 'success_rate_eval': 70.5, 'mean_reward': -3.5, 'avg_bikes_moved': 12.0,
+        'training_duration': 61.0
+    })
+    return run_dir

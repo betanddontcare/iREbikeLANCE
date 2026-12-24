@@ -1,91 +1,58 @@
 # iREbikeLANCE – Backend
 
-The **iREbikeLANCE** backend module supports intelligent management and rebalancing of bike-sharing systems. It includes core logic for data preprocessing, environment simulation for reinforcement learning, API endpoints, and utilities for real-time decision making.
+The **iREbikeLANCE** backend simulates a bike-sharing system on historical data, trains reinforcement learning agents that rebalance it, tests them against other strategies and serves the web interface.
 
 ## 🛠 Technologies
 
-- Python 3.11
-- Flask – REST API framework
-- PyTorch – Deep learning
-- NumPy, Pandas – Data handling
-- pytest – Testing framework
-- OpenAI Gym – RL environment interface (custom)
+- Python 3.10 - 3.13
+- Flask – REST API
+- Stable Baselines3 and PyTorch – reinforcement learning (PPO, A2C)
+- Gymnasium – interface of the simulation environment
+- NumPy, Pandas, Numba – data handling and simulation
+- pytest – tests
 
 ## 🚀 Getting Started
 
-### Prerequisites
+Create a virtual environment, install the dependencies and unpack the data as described in the [main README](../README.md#-getting-started). Then run:
 
-Make sure Python 3.11+ is installed. It is recommended to use a virtual environment:
-
-python -m venv .venv
-.\.venv\Scripts\activate  # On Windows
-
-### Install dependencies
-
-pip install -r requirements.txt
-
-### Run the backend server
-
+```bash
 python app.py
-The API will be available at:
-http://127.0.0.1:5000
+```
 
-## 📡 API Endpoints (Examples)
-
-Method	Endpoint	Description
-GET	    /health	Health check
-POST	/predict_demand	Predicts demand based on features
-POST	/simulate_action	Simulates an RL relocation action
-
-Example: POST /predict_demand
-
-### Request:
-
-{
-  "station_id": "ST123",
-  "features": {
-    "hour": 8,
-    "day_of_week": 2,
-    "temp": 17.5,
-    "weather": "clear"
-  }
-}
-
-### Response:
-
-{
-  "predicted_trips": 3.42
-}
+The API will be available at http://127.0.0.1:5000. Its endpoints are described in the [API documentation](../API_DOCUMENTATION.md).
 
 ## 🧪 Testing
 
-All tests are located in the tests/ folder.
+```bash
+pip install -r test_requirements.txt
+python -m pytest
+```
 
-### PowerShell
-
-$env:PYTHONPATH = "."
-pytest
+The tests use a small dataset that they create themselves, so the data does not have to be unpacked.
 
 ## 📁 Project Structure
 
+```
 backend/
-├── app.py                  # Entry point (Flask server)
-├── config.py               # Global configuration
-├── data_processing.py      # Feature engineering & preprocessing
-├── environment.py          # Reinforcement learning environment
-├── utils.py                # Utility functions
-├── training.py             # Training functions
-├── tests/                  # Unit tests
-│   ├── test_app.py
-│   └── test_*.py
-├── requirements.txt
-└──  README.md
+├── app.py               # Entry point (Flask server), training process and its status
+├── config.py            # Data files, reward weights, ready-made learning approaches
+├── data_processing.py   # Loading trips, bike counts, weather and station attributes
+├── environment.py       # Simulation of the bike-sharing system (BikeSharingEnv)
+├── approaches.py        # Learning approaches: actions, rewards, algorithms
+├── training.py          # Training of an agent
+├── evaluation.py        # Tests of agents and strategies that do not learn
+├── runs.py              # Finished trainings saved on the disk
+├── benchmark.py         # Comparison of approaches from the command line
+├── utils.py             # Utility functions
+├── tests/
+└── data/
+```
 
-👨‍🔬 Authors
+## 👨‍🔬 Authors
 
 Developed by: Dr. Eng. Igor Betkier – Project coordinator & system architecture
 
-📬 Contact
+## 📬 Contact
 
 For collaboration or technical inquiries, please contact:
 📧 igor.betkier@wat.edu.pl

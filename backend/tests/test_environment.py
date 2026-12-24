@@ -110,6 +110,70 @@ class TestEpisodes:
             obs = env.step(np.array([0, 0, 0]))[0]
             assert obs[step_feature] == pytest.approx(1 / 96)
 
+class TestObservation:
+    """Test what the agent knows when it decides."""
+    
+    @pytest.fixture
+    def env(self):
+        """Friday and Saturday, with hourly weather. Station 101 loses bikes from 8 to 10 on workdays."""
+        steps = pd.date_range('2023-05-19', '2023-05-21', freq='15min')
+        hours = pd.date_range('2023-05-19', '2023-05-20 23:00', freq='h')
+        flow = lambda lost: {'outflow': lost, 'inflow': 0, 'ratio': 0.5}
+        return BikeSharingEnv(
+            grouped_trips={ts: [] for ts in steps},
+            grouped_bike_counts={ts: {'101': 10, '102': 10} for ts in steps[:-1]},
+            station_uids=['101', '102'],
+            station_capacity={'101': 20, '102': 20},
+            weather_data=pd.DataFrame({
+                'timestamp': hours, 'temperature': np.arange(48.0), 'precipitation': 0.5,
+                'wind_speed': 12.0, 'condition': 'Cloudy', 'category': 3
+            }),
+            station_hourly_patterns={'101': {'weekday': {8: flow(4), 9: flow(8)}, 'weekend': {0: flow(2)}}}
+        )
+    
+    def observe(self, env, time):
+        """Weather and demand forecast from the observation at the given time."""
+        start = env.time_steps.index(pd.Timestamp(time))
+        obs, _ = env.reset(options={'start_step': start})
+        n = env.num_stations
+        weather, forecast = 2 * n + 1, 2 * n + 1 + 4 + 3 + 10 * n
+        return obs[weather:weather + 4].tolist(), obs[forecast:forecast + n].tolist()
+    
+    def test_weather_of_the_current_hour(self, env):
+        """Temperature, condition, precipitation and wind come from the weather data."""
+        assert self.observe(env, '2023-05-19 09:00')[0] == [9, 3, 0.5, 12]
+        assert self.observe(env, '2023-05-19 09:45')[0] == [9, 3, 0.5, 12]
+        assert self.observe(env, '2023-05-20 09:00')[0] == [33, 3, 0.5, 12]
+    
+    @pytest.mark.parametrize('time,expected_change', [
+        ('2023-05-19 05:45', 0),       # nothing until 8:00
+        ('2023-05-19 06:30', -3),      # three quarters of an hour from 8 to 9
+        ('2023-05-19 07:45', -12),     # both hours
+        ('2023-05-19 08:45', -8),      # only the second one is left
+        ('2023-05-19 09:45', 0),
+        ('2023-05-19 22:45', -2),      # after midnight it is the weekend
+        ('2023-05-20 07:45', 0)
+    ])
+    def test_forecast_covers_the_next_two_hours(self, env, time, expected_change):
+        """The forecast is the usual change in the number of bikes, by day type and hour."""
+        assert self.observe(env, time)[1] == [expected_change, 0]
+    
+    def test_no_data_about_weather_and_demand(self):
+        """The environment works without them; the unknown values are zeros."""
+        steps = pd.date_range('2023-05-15 10:00', periods=4, freq='15min')
+        env = BikeSharingEnv(
+            grouped_trips={ts: [] for ts in steps},
+            grouped_bike_counts={ts: {'101': 10, '102': 10} for ts in steps},
+            station_uids=['101', '102']
+        )
+        assert self.observe(env, '2023-05-15 10:00') == ([0, 0, 0, 0], [0, 0])
+        
+        # Also when the data ends
+        done = False
+        while not done:
+            obs, _, done, _, _ = env.step(np.array([0, 1, 1]))
+            assert obs.shape == env.observation_space.shape
+
 class TestReward:
     """Test the configurable reward function."""
     
