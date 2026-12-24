@@ -31,6 +31,9 @@ describe('names', () => {
       'demand +20%', 'bikes −14.5%', '−5 °C', 'rain +1.5 mm/h', 'bikes only in racks', '1 station closed', '2 new stations', '1 event'
     ]);
     expect(changesOf(defaults)).toEqual([]);
+    const racksOnly = { ...defaults, rack_limit: 1 };
+    expect(changesOf(racksOnly, racksOnly)).toEqual([]);
+    expect(changesOf(defaults, racksOnly)).toEqual(['bikes also next to racks']);
   });
 });
 

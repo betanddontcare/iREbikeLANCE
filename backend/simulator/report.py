@@ -45,8 +45,11 @@ def number(value, factor=1, digits=1, sign=''):
     mean, margin = value
     if mean is None:
         return '–'
-    text = f'{mean * factor:{sign},.{digits}f}'
-    return text if margin is None else f'{text} ± {margin * factor:,.{digits}f}'
+    mean, margin = round(mean * factor, digits), None if margin is None else round(margin * factor, digits)
+    if mean == 0 and not margin:
+        return f'{0:.{digits}f}'
+    text = f'{mean:{sign},.{digits}f}'.replace('-', '−')
+    return text if margin is None else f'{text} ± {margin:,.{digits}f}'
 
 
 def _table(header, rows):

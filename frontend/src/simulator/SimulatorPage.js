@@ -54,15 +54,15 @@ export const PeriodFields = ({ common, info, onChange }) => {
         />
       </label>
       <p className="col-span-3 text-xs text-quiet -mt-1">
-        {common.demand === 'recorded'
-          ? 'Exactly the trips that took place, without the people who found no bike.'
-          : 'Drawn from a model of the city, also with the people who found no bike.'}
+        {common.demand === 'recorded' ? 'Exactly the trips that took place, without the people who found no bike.'
+          : info.known_bikes ? 'Drawn from a model of the city, also with the people who found no bike.'
+            : 'Drawn from a model of recorded trips. These data do not show how many people found no bike.'}
       </p>
     </div>
   );
 };
 
-const ScenarioRow = ({ scenario, index, strategies, isOpen, onOpen, onCopy, onRemove, children }) => (
+const ScenarioRow = ({ scenario, index, strategies, defaults, isOpen, onOpen, onCopy, onRemove, children }) => (
   <li className={`border-b border-line ${isOpen ? 'bg-white' : ''}`}>
     <div className="flex items-center gap-1 pr-2">
       <button
@@ -70,7 +70,7 @@ const ScenarioRow = ({ scenario, index, strategies, isOpen, onOpen, onCopy, onRe
         className="flex items-center gap-2.5 flex-1 min-w-0 text-left pl-4 py-3 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-plate"
       >
         <Letter index={index} />
-        <span className={`pt-0.5 leading-snug ${isOpen ? 'font-bold' : 'font-semibold'}`}>{nameOf(scenario, strategies)}</span>
+        <span className={`pt-0.5 leading-snug ${isOpen ? 'font-bold' : 'font-semibold'}`}>{nameOf(scenario, strategies, defaults)}</span>
       </button>
       <button type="button" aria-label={`Copy scenario ${LETTERS[index] ?? index + 1}`} title="Copy" onClick={onCopy} className="p-2 text-quiet hover:text-plate">
         <Copy className="w-4 h-4" />
@@ -136,7 +136,7 @@ const SimulatorPage = ({ info, strategies, common, onCommon, scenarios, onScenar
       setFileError(problem instanceof SyntaxError ? 'This file is not a JSON file with scenarios' : problem.message);
     }
   };
-  const request = { scenarios: scenarios.map(scenario => toBackend(scenario, common, strategies)), repeats: common.repeats };
+  const request = { scenarios: scenarios.map(scenario => toBackend(scenario, common, strategies, info.scenario)), repeats: common.repeats };
   const simulate = () => {
     setIsPlacing(false);
     setSimulated(JSON.stringify(request));
@@ -150,7 +150,7 @@ const SimulatorPage = ({ info, strategies, common, onCommon, scenarios, onScenar
         <ul>
           {scenarios.map((scenario, index) => (
             <ScenarioRow
-              key={scenario.id} scenario={scenario} index={index} strategies={strategies} isOpen={scenario === open}
+              key={scenario.id} scenario={scenario} index={index} strategies={strategies} defaults={info.scenario} isOpen={scenario === open}
               onOpen={() => { setOpenId(scenario.id); setIsPlacing(false); }}
               onCopy={() => add({ ...scenario, name: '', id: newId() })}
               onRemove={scenarios.length > 1 && (() => onScenarios(scenarios.filter(other => other !== scenario)))}

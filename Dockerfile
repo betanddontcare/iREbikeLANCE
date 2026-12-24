@@ -1,6 +1,6 @@
 # The whole application in one image: docker compose up, then http://localhost:5000
 
-FROM node:20-slim AS page
+FROM node:22-slim AS page
 WORKDIR /page
 COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci --no-audit --no-fund

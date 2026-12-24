@@ -138,7 +138,7 @@ const SweepPage = ({ info, strategies, common, onCommon, scenarios, simulation }
       if (setting.generated && common.demand === 'recorded') throw new Error('Recorded trips cannot change with the demand. Choose random days');
       const values = parseValues(text, setting).map(setting.toBackend);
       setMistake(null);
-      start({ scenario: toBackend(base, common, strategies), setting: setting.name, values, repeats: common.repeats });
+      start({ scenario: toBackend(base, common, strategies, info.scenario), setting: setting.name, values, repeats: common.repeats });
     } catch (problem) {
       setMistake(problem.message);
     }
@@ -150,7 +150,7 @@ const SweepPage = ({ info, strategies, common, onCommon, scenarios, simulation }
         <PeriodFields common={common} info={info} onChange={onCommon} />
         <label className="block"><span className="block mb-1">Scenario to start from</span>
           <select value={base.id} onChange={(event) => setBaseId(event.target.value)} className={INPUT}>
-            {scenarios.map(scenario => <option key={scenario.id} value={scenario.id}>{nameOf(scenario, strategies)}</option>)}
+            {scenarios.map(scenario => <option key={scenario.id} value={scenario.id}>{nameOf(scenario, strategies, info.scenario)}</option>)}
           </select>
           <span className="block text-xs text-quiet mt-1">Scenarios come from the page “Simulator”.</span>
         </label>

@@ -50,25 +50,28 @@ const signed = (number, unit = '') => `${number > 0 ? '+' : '−'}${Math.abs(num
 const counted = (number, one, many) => `${number} ${number === 1 ? one : many}`;
 const percent = (scale) => signed(Math.round((scale - 1) * 1000) / 10, '%');
 
-// What makes the scenario different from the recorded system, in a few words each
-export const changesOf = (scenario) => {
+// What makes the scenario different from the recorded system, in a few words each. In some systems (`defaults`) bikes
+// stand only in racks, in others also next to them
+export const changesOf = (scenario, defaults = {}) => {
   const changes = [];
   if (scenario.demand_scale !== 1) changes.push(`demand ${percent(scenario.demand_scale)}`);
   if (scenario.bikes_scale !== 1) changes.push(`bikes ${percent(scenario.bikes_scale)}`);
   if (scenario.weather?.like) changes.push(`weather of ${scenario.weather.like}`);
   if (scenario.weather?.temperature) changes.push(signed(scenario.weather.temperature, ' °C'));
   if (scenario.weather?.rain) changes.push(`rain ${signed(scenario.weather.rain, ' mm/h')}`);
-  if (scenario.rack_limit !== null) changes.push('bikes only in racks');
+  if (scenario.rack_limit !== (defaults.rack_limit ?? null)) {
+    changes.push(scenario.rack_limit === null ? 'bikes also next to racks' : 'bikes only in racks');
+  }
   if (scenario.closed.length) changes.push(counted(scenario.closed.length, 'station closed', 'stations closed'));
   if (scenario.added.length) changes.push(counted(scenario.added.length, 'new station', 'new stations'));
   if (scenario.events.length) changes.push(counted(scenario.events.length, 'event', 'events'));
   return changes;
 };
 
-export const nameOf = (scenario, strategies) => scenario.name || [
+export const nameOf = (scenario, strategies, defaults) => scenario.name || [
   strategyName(scenario, strategies),
   ...(usesTrucks(scenario) ? [counted(scenario.fleet.trucks, 'truck', 'trucks')] : []),
-  ...changesOf(scenario)
+  ...changesOf(scenario, defaults)
 ].join(', ');
 
 export const newScenario = (defaults, changes = {}) => ({ ...defaults, name: '', ...changes, id: newId() });
@@ -82,11 +85,11 @@ export const defaultScenarios = (defaults) => [
 export const FIXED_WITH_RECORDS = { demand_scale: 1, weather: null, added: [], events: [] };
 
 // A scenario as the backend expects it
-export const toBackend = (scenario, common, strategies) => {
+export const toBackend = (scenario, common, strategies, defaults) => {
   const { id, ...settings } = scenario;
   return {
     ...settings,
-    name: nameOf(scenario, strategies),
+    name: nameOf(scenario, strategies, defaults),
     start: common.start,
     days: common.days,
     demand: common.demand,

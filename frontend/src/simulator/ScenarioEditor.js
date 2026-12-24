@@ -192,7 +192,7 @@ const ScenarioEditor = ({ scenario, info, common, strategies, onChange, isPlacin
   const percent = (scale) => Math.round(scale * 1000) / 10;
 
   const systemChanges = [
-    scenario.bikes_scale !== 1 && `bikes ${percent(scenario.bikes_scale)}%`, scenario.rack_limit !== null && 'racks only',
+    scenario.bikes_scale !== 1 && `bikes ${percent(scenario.bikes_scale)}%`, scenario.rack_limit !== info.scenario.rack_limit && (scenario.rack_limit === null ? 'also next to racks' : 'racks only'),
     scenario.closed.length > 0 && `${scenario.closed.length} closed`, scenario.added.length > 0 && `${scenario.added.length} new`
   ].filter(Boolean).join(', ');
   const demandChanges = [
@@ -205,7 +205,7 @@ const ScenarioEditor = ({ scenario, info, common, strategies, onChange, isPlacin
       <div className="grid grid-cols-2 gap-x-3 gap-y-3 pb-4">
         <Field wide label="Name">
           <input
-            value={scenario.name} maxLength={80} placeholder={nameOf({ ...scenario, name: '' }, strategies)}
+            value={scenario.name} maxLength={80} placeholder={nameOf({ ...scenario, name: '' }, strategies, info.scenario)}
             onChange={(event) => set('name')(event.target.value)} className={INPUT}
           />
         </Field>
@@ -256,7 +256,7 @@ const ScenarioEditor = ({ scenario, info, common, strategies, onChange, isPlacin
             type="checkbox" checked={scenario.rack_limit === null} className="mt-1 accent-[#0b2f5b]"
             onChange={(event) => set('rack_limit')(event.target.checked ? null : 1)}
           />
-          <span>Bikes may also stand next to full racks, as in Warsaw</span>
+          <span>Bikes may also stand next to full racks{info.scenario.rack_limit === null && ', as in Warsaw'}</span>
         </label>
         <StationList
           id="stations-to-close" label="Close a station" stations={info.stations} chosen={scenario.closed} onChange={set('closed')}

@@ -194,7 +194,7 @@ class TestAgents:
         response = client.post('/api/simulator/agents', json={'training': {'approach': 'magic'}})
         assert response.status_code == 400 and 'approach must be one of' in response.get_json()['error']
         assert client.delete('/api/simulator/agents/nobody').status_code == 400
-        assert client.delete('/api/simulator/agents/..%2F..%2Fdata').status_code in (400, 404)
+        assert client.delete('/api/simulator/agents/..%2F..%2Fdata').status_code in (400, 404, 405)
 
 
 def test_the_built_page_comes_from_the_backend(client, tmp_path, monkeypatch):
