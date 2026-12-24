@@ -1,13 +1,18 @@
 """Test Flask API endpoints."""
 
 import pytest
+import io
 import json
 import os
+import zipfile
 import pandas as pd
 from queue import Queue
 from unittest.mock import Mock, patch
 
 import app as app_module
+from config import APPROACH_PRESETS, REQUIRED_FILES
+from conftest import save_run, use_data_dir, write_small_dataset
+from training import train_with_distance_awareness_with_debug
 
 @pytest.fixture
 def client():
@@ -91,6 +96,27 @@ class TestDataEndpoints:
         errors = ' '.join(app_module.real_data['load_errors'])
         assert 'trips.json' in errors and 'snapshots' in errors and 'README' in errors
     
+    def test_stations_have_their_names(self, tmp_path, monkeypatch, client):
+        """The map shows the names that the users know, not numbers."""
+        write_small_dataset(tmp_path)
+        (tmp_path / 'bikeRacks.json').write_text(json.dumps([{'uid': '100', 'bikeRacks': 10}]), encoding='utf-8')
+        snapshots = tmp_path / app_module.SNAPSHOTS_JSON_SUBDIR
+        snapshots.mkdir()
+        (snapshots / '2023-05-15_00-02-00.json').write_text(json.dumps({'100': 4, '200': 5}), encoding='utf-8')
+        use_data_dir(monkeypatch, tmp_path)
+        monkeypatch.setattr(app_module, 'real_data', {
+            'stations': {}, 'weather': pd.DataFrame(), 'trips_count': 0, 'bike_racks': {},
+            'available_snapshot_timestamps': [], 'loaded_attributes': False,
+            'loading_in_progress': True, 'load_errors': []
+        })
+        app_module._load_static_data_blocking()
+        assert app_module.real_data['load_errors'] == []
+        
+        stations = client.get('/api/stations?timestamp=2023-05-15 08:00:00').get_json()['stations']
+        assert [(station['id'], station['name'], station['bikes']) for station in stations] == [
+            ('100', 'Plac 100', 4), ('200', 'Plac 200', 5)
+        ]
+    
     def test_weather_for_the_closest_hour(self, client, loaded_data):
         """The weather comes from the data; there is none when the data does not cover the time."""
         weather = client.get('/api/weather?timestamp=2023-05-15 08:20:00').get_json()
@@ -155,6 +181,8 @@ class TestTrainingControl:
         ({'numStations': 0}, 'stations'),
         ({'trainingDateRange': {'start': '2024-01-10', 'end': '2024-01-12'}}, 'covers 2023-05-15 to 2023-05-17'),
         ({'trainingDateRange': {'start': '2023-05-16', 'end': '2023-05-15'}}, 'after end date'),
+        ({'approach': {'algorithm': 'DQN'}}, 'algorithm must be one of'),
+        ({'approach': {'gama': 0.9}}, 'Unknown settings: gama')
     ])
     def test_invalid_settings_do_not_start_a_process(self, client, loaded_data, changes, reason):
         """Wrong settings are refused with an explanation."""
@@ -186,6 +214,24 @@ class TestTrainingControl:
         
         status = client.get('/api/training/status').get_json()
         assert (status['status'], status['isTraining'], status['progress']) == ('completed', False, 100)
+        assert not status['has_valid_metrics']
+    
+    def test_charts_during_the_training(self, client, running_job):
+        """The charts grow while the training runs."""
+        for steps in ([5000], [5000, 10000]):
+            app_module.apply_training_update({'status': 'training', 'training_metrics': {
+                'timesteps': steps, 'rewards': [1.0] * len(steps)
+            }})
+            status = client.get('/api/training/status').get_json()
+            assert status['isTraining'] and status['has_valid_metrics']
+            assert status['training_metrics']['timesteps'] == steps
+    
+    def test_result_of_the_run(self, client, running_job):
+        """The final message ends the run and brings its results."""
+        running_job.queue.put({'status': 'training', 'progress': 50, 'message': 'half way', 'metrics': {'episodes': 7}})
+        running_job.queue.put({'status': 'completed', 'progress': 100, 'message': 'done', 'results': {'model_path': 'm.zip'}})
+        app_module.monitor_training(running_job)
+        status = client.get('/api/training/status').get_json()
         assert status['metrics'] == {'episodes': 7}
         assert [line.split('] ')[1] for line in status['logs']] == ['half way', 'done']
         assert status['results'] == {'model_path': 'm.zip'}
@@ -232,14 +278,88 @@ class TestTrainingControl:
         messages = [queue.get() for _ in range(queue.qsize())]
         assert messages[-1] == {'status': 'error', 'message': 'real reason'}
     
-    def test_comparison_needs_a_valid_period(self, client, loaded_data, tmp_path, monkeypatch):
-        """The testing period comes from the request and is checked like the training period."""
-        model = tmp_path / 'final_model.zip'
-        model.write_bytes(b'')
-        monkeypatch.setitem(app_module.training_state, 'results', {'model_path': str(model)})
+    def test_approach_reaches_the_training_function(self, monkeypatch, tmp_path):
+        """The approach selected in the form is the one that is trained, completed with the default settings."""
+        for filename, _ in REQUIRED_FILES.values():
+            (tmp_path / filename).write_text('', encoding='utf-8')
+        use_data_dir(monkeypatch, tmp_path)
+        with patch.object(app_module, 'train_with_distance_awareness_with_debug', return_value=(None, {})) as train:
+            app_module.run_rl_training_process(self.config(approach={'algorithm': 'A2C', 'gamma': 0.8}), Queue())
         
-        response = client.post('/api/training/compare_models', json={
-            'testPeriod': {'start': '2024-02-01', 'end': '2024-02-02'}
-        })
-        assert response.status_code == 400
-        assert 'covers 2023-05-15 to 2023-05-17' in response.get_json()['message']
+        approach = train.call_args.kwargs['approach']
+        assert approach == {**APPROACH_PRESETS['article']['settings'], 'algorithm': 'A2C', 'gamma': 0.8}
+
+class TestSavedTrainings:
+    """Test comparing and downloading trainings from the disk."""
+    
+    @pytest.fixture
+    def models_dir(self, tmp_path, monkeypatch):
+        """Empty folder for the trainings."""
+        monkeypatch.setattr(app_module, 'DATA_DIR', str(tmp_path))
+        monkeypatch.setitem(app_module.training_state, 'results', None)
+        return tmp_path / app_module.TRAINED_MODELS_SUBDIR
+    
+    def test_list_of_trainings(self, client, models_dir):
+        """The list has the settings and results of each training."""
+        assert client.get('/api/training/runs').get_json() == {'runs': []}
+        
+        save_run(models_dir, 'first', approach={'algorithm': 'A2C'}, seed=7)
+        run, = client.get('/api/training/runs').get_json()['runs']
+        assert (run['id'], run['created'], run['tests']) == ('first', '2026-01-01T10:00:00', {})
+        assert (run['setup']['stations'], run['setup']['approach']['algorithm'], run['setup']['seed']) == (2, 'A2C', 7)
+        assert run['results'] == {
+            'success_rate': 70.5, 'avg_reward': -3.5, 'bikes_per_day': 12.0, 'training_time_seconds': 61.0
+        }
+    
+    def test_comparison_needs_a_training_and_a_valid_period(self, client, loaded_data, models_dir):
+        """Without a trained model or data for the period there is nothing to compare."""
+        def compare(**body):
+            response = client.post('/api/training/compare_models', json=body)
+            return response.status_code, response.get_json()
+        
+        assert compare()[0] == 400
+        assert compare(run='missing')[0] == 404
+        
+        save_run(models_dir, 'first')
+        status, answer = compare(run='first', testPeriod={'start': '2024-02-01', 'end': '2024-02-02'})
+        assert status == 400
+        assert 'covers 2023-05-15 to 2023-05-17' in answer['message']
+    
+    def test_comparison_and_its_saved_results(self, client, loaded_data, tmp_path, models_dir, monkeypatch):
+        """A tested agent keeps its results next to those of the reference strategies."""
+        dataset = write_small_dataset(tmp_path)
+        use_data_dir(monkeypatch, tmp_path)
+        train_with_distance_awareness_with_debug(
+            dataset['trips'], dataset['stations'], dataset['output_1'], dataset['attributes'], dataset['weather'],
+            output_dir=str(models_dir / 'first'), n_stations=2, start_date='2023-05-15', end_date='2023-05-16',
+            total_timesteps=64, device='cpu', approach={'rollout_steps': 64}
+        )
+        period = {'start': '2023-05-16', 'end': '2023-05-17'}
+        answer = client.post('/api/training/compare_models', json={'run': 'first', 'testPeriod': period}).get_json()
+        
+        assert answer['test_configuration']['days'] == 2
+        assert answer['test_configuration']['approach']['algorithm'] == 'PPO'
+        comparison = answer['comparison']
+        analysis = comparison.pop('improvement_analysis')
+        assert set(comparison) == {'no_moves', 'baseline', 'rule', 'rule_forecast', 'user'}
+        assert analysis['success_rate_improvement_over_no_moves'] == round(
+            comparison['user']['success_rate'] - comparison['no_moves']['success_rate'], 2)
+        
+        run, = client.get('/api/training/runs').get_json()['runs']
+        saved = run['tests']['2023-05-16 to 2023-05-17']
+        assert saved['days'] == 2
+        assert {key: strategy['success_rate'] for key, strategy in saved['strategies'].items()} == {
+            key: strategy['success_rate'] for key, strategy in comparison.items()
+        }
+    
+    def test_download_for_use_elsewhere(self, client, models_dir):
+        """The archive is named after the training and holds more than the model."""
+        save_run(models_dir, 'first')
+        response = client.get('/api/model/download?run=first')
+        
+        assert 'filename=first.zip' in response.headers['Content-Disposition']
+        with zipfile.ZipFile(io.BytesIO(response.data)) as package:
+            assert {'final_model.zip', 'vec_normalize.pkl', 'training_setup.json'} <= set(package.namelist())
+        
+        assert client.get('/api/model/download?run=../first').status_code == 404
+        assert client.get('/api/model/download').status_code == 400

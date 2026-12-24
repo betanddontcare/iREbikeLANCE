@@ -4,6 +4,9 @@ Configuration and constants for bike sharing RL application.
 
 import os
 
+# Saved with every training: the results of different versions should not be compared (see CHANGELOG.md)
+VERSION = '1.1.0-dev'
+
 # Optimal reward weights from research paper (Table 5)
 OPTIMAL_REWARD_WEIGHTS = {
     'step_penalty': -0.003,
@@ -33,6 +36,48 @@ TRAINING_CONFIG = {
     'time_step_minutes': 15,
     'max_episode_length': 96,
     'max_bikes_per_station': 50
+}
+
+# How the agent learns. The first set is the method described in the SoftwareX article; the settings can also
+# be combined freely (see "Learning approaches" in README.md).
+APPROACH_PRESETS = {
+    'article': {
+        'name': 'Article',
+        'description': 'The method from the SoftwareX article: the agent chooses any pair of stations.',
+        'steps': 100000,
+        'settings': {
+            'action_space': 'all',        # 'all': any pair of stations, 'candidates': the most promising ones
+            'n_candidates': 10,           # candidates: how many sources and how many destinations
+            'reward_mode': 'configured',  # 'configured': as weighted, 'gain': over the same day without moves
+            'algorithm': 'PPO',           # 'PPO' or 'A2C'
+            'learning_rate': 0.0003,
+            'gamma': 0.99,                # discount factor: how much the later effects of a move count
+            'n_envs': 1,                  # simulations run side by side
+            'rollout_steps': 2048,        # steps collected, in all simulations together, before each update
+            'batch_size': 64,             # only PPO
+            'use_weather': True,          # what the agent sees besides stations, bikes and time
+            'use_forecast': True
+        }
+    },
+    'candidates': {
+        'name': 'Candidate stations',
+        'description': ('The agent chooses among the largest expected surpluses and shortages and is rewarded '
+                        'for the gain over a day without moves.'),
+        'steps': 500000,
+        'settings': {
+            'action_space': 'candidates',
+            'n_candidates': 10,
+            'reward_mode': 'gain',
+            'algorithm': 'PPO',
+            'learning_rate': 0.0003,
+            'gamma': 0.9,
+            'n_envs': 8,
+            'rollout_steps': 8192,
+            'batch_size': 512,
+            'use_weather': True,
+            'use_forecast': True
+        }
+    }
 }
 
 # File paths

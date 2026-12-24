@@ -2,6 +2,7 @@
 Bike sharing environment implementation for reinforcement learning.
 """
 
+import copy
 import gymnasium as gym
 import numpy as np
 import pandas as pd
@@ -11,6 +12,15 @@ from numba import njit
 from config import DEMAND_FORECAST_HOURS, OPTIMAL_REWARD_WEIGHTS
 
 logger = logging.getLogger(__name__)
+
+# Station attributes the agent sees: distances to places of interest and population in the area
+STATION_FEATURES = [
+    'd_city_cen', 'pop_2023', 'd_metro_st', 'd_bus_tram', 'd_railway',
+    'd_school', 'd_academy', 'd_shop_cen', 'd_health', 'd_sport'
+]
+
+# The most bikes that one move can take
+MAX_BIKES_PER_MOVE = 19
 
 @njit
 def simulate_trips(bike_counts, trips, station_caps):
@@ -51,7 +61,9 @@ class BikeSharingEnv(gym.Env):
         reward_weights=None,
         distance_matrix=None,
         station_info_json=None,
-        random_start=False
+        random_start=False,
+        use_weather=True,
+        use_forecast=True
     ):
         super().__init__()
         self.debug = debug
@@ -122,10 +134,16 @@ class BikeSharingEnv(gym.Env):
         self.random_start = random_start
         self.episode_starts = self._find_episode_starts()
 
-        # What the agent knows about the outside world at each step
+        # What is known about the outside world at each step, and which of it the agent can see
         self.expected_flow = self._calculate_expected_flow()
         self.demand_forecast = self._forecast_demand()
         self.weather_features = self._prepare_weather_features(weather_data)
+        self.time_features = self._prepare_time_features()
+        self.attribute_features = np.array([
+            self.station_attributes[uid].get(name, 0.0) for uid in self.station_uids for name in STATION_FEATURES
+        ], dtype=np.float32)
+        self.use_weather = use_weather
+        self.use_forecast = use_forecast
 
         # Default target state
         self.target_fraction = 0.5
@@ -177,10 +195,23 @@ class BikeSharingEnv(gym.Env):
             dtype=np.float32
         )
 
-        self.action_space = spaces.MultiDiscrete([self.num_stations, self.num_stations, 20])
+        self.action_space = spaces.MultiDiscrete([self.num_stations, self.num_stations, MAX_BIKES_PER_MOVE + 1])
 
         self.bike_counts = None
         self.reset()
+
+    def clone(self, **changes):
+        """Make an independent simulation of the same data, which is shared and not copied.
+
+        changes: attributes that should differ, for example random_start=True.
+        """
+        simulation = copy.copy(self)
+        simulation.station_target = self.station_target.copy()
+        simulation._np_random = None  # its own random days
+        for name, value in changes.items():
+            setattr(simulation, name, value)
+        simulation.reset()
+        return simulation
 
     def _find_episode_starts(self):
         """Steps where a full-day episode can start: midnights with known bike counts."""
@@ -239,6 +270,38 @@ class BikeSharingEnv(gym.Env):
         records = weather_data.set_index('timestamp').sort_index()
         records = records[['temperature', 'category', 'precipitation', 'wind_speed']]
         return records.reindex(self.time_steps, method='ffill').bfill().to_numpy(dtype=np.float32)
+
+    def _prepare_time_features(self):
+        """Hour of the day (as a point on a circle, so that 23:45 is close to 0:00) and weekend."""
+        hours = np.array([ts.hour + ts.minute / 60.0 for ts in self.time_steps])
+        weekend = np.array([ts.weekday() >= 5 for ts in self.time_steps])
+        return np.stack([
+            np.sin(2 * np.pi * hours / 24), np.cos(2 * np.pi * hours / 24), weekend
+        ], axis=1).astype(np.float32)
+
+    @property
+    def known_step(self):
+        """The current step. At the end of the data there is none any more, so the last one stays valid."""
+        return min(self.current_step, self.total_steps - 1)
+
+    def visible_weather(self):
+        """Weather that the agent sees now (zeros when it is switched off)."""
+        weather = self.weather_features[self.known_step]
+        return weather if self.use_weather else np.zeros_like(weather)
+
+    def visible_forecast(self):
+        """Demand forecast that the agent sees now (zeros when it is switched off)."""
+        forecast = self.demand_forecast[self.known_step]
+        return forecast if self.use_forecast else np.zeros_like(forecast)
+
+    def movable_bikes(self, forecast):
+        """How many bikes each station can give away and take in on the way to its target level.
+
+        The forecast (expected change in the number of bikes) is added to the current state. Numbers below
+        zero mean that the station has nothing to give away or no room to take bikes in.
+        """
+        surplus = self.bike_counts + forecast - self.station_target
+        return np.minimum(surplus, self.bike_counts), np.minimum(-surplus, self.station_caps - self.bike_counts)
 
     def _is_proactive_move(self, from_station, to_station, fill, target_fill):
         """Check if a move anticipates demand.
@@ -458,55 +521,13 @@ class BikeSharingEnv(gym.Env):
 
     def _get_obs(self):
         """Construct observation vector for the agent."""
-        obs_list = []
-
-        # 1. Bike counts at each station
-        obs_list.extend(list(self.bike_counts))
-
-        # 2. Normalized bike counts
-        normalized_counts = self.bike_counts / self.station_caps
-        obs_list.extend(normalized_counts)
-
-        # 3. Current step of the episode, normalized
-        obs_list.append(float(self.current_step - self.episode_start_step) / self.max_episode_length)
-
-        # At the end of the data there is no current step any more, so the last one stays valid
-        known_step = min(self.current_step, self.total_steps - 1)
-
-        # 4. Weather and time features
-        if self.current_step < len(self.time_steps):
-            ts = self.time_steps[self.current_step]
-            hour = ts.hour + ts.minute / 60.0
-            sin_hour = np.sin(2 * np.pi * hour / 24)
-            cos_hour = np.cos(2 * np.pi * hour / 24)
-            is_weekend = 1.0 if ts.weekday() >= 5 else 0.0
-        else:
-            sin_hour, cos_hour = (0.0, 0.0)
-            is_weekend = 0.0
-
-        obs_list.extend(self.weather_features[known_step])
-        obs_list.extend([sin_hour, cos_hour, is_weekend])
-
-        # 5. Station attributes (simplified)
-        for uid in self.station_uids:
-            st_dict = self.station_attributes.get(uid, {})
-            obs_list.extend([
-                st_dict.get('d_city_cen', 0.0),
-                st_dict.get('pop_2023', 0.0),
-                st_dict.get('d_metro_st', 0.0),
-                st_dict.get('d_bus_tram', 0.0),
-                st_dict.get('d_railway', 0.0),
-                st_dict.get('d_school', 0.0),
-                st_dict.get('d_academy', 0.0),
-                st_dict.get('d_shop_cen', 0.0),
-                st_dict.get('d_health', 0.0),
-                st_dict.get('d_sport', 0.0)
-            ])
-
-        # 6. Demand forecast: expected change in the number of bikes at each station
-        obs_list.extend(self.demand_forecast[known_step])
-
-        # 7. Target bike counts
-        obs_list.extend(self.station_target)
-
-        return np.array(obs_list, dtype=np.float32)
+        return np.concatenate([
+            self.bike_counts,                       # 1. Bike counts at each station
+            self.bike_counts / self.station_caps,   # 2. Fill levels
+            [(self.current_step - self.episode_start_step) / self.max_episode_length],  # 3. Step of the episode
+            self.visible_weather(),                 # 4. Weather and time
+            self.time_features[self.known_step],
+            self.attribute_features,                # 5. Station attributes
+            self.visible_forecast(),                # 6. Expected change in the number of bikes
+            self.station_target                     # 7. Target bike counts
+        ]).astype(np.float32)

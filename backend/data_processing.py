@@ -10,7 +10,7 @@ import numpy as np
 import logging
 from datetime import datetime
 from config import WEATHER_COLUMNS, WEATHER_MAPPING
-from utils import get_data_file_path
+from utils import build_distance_matrix
 
 logger = logging.getLogger(__name__)
 
@@ -415,3 +415,35 @@ def load_weather_data(weather_csv_path):
     
     logger.info(f"Loaded weather for {len(weather_df)} hours")
     return weather_df.reset_index()
+
+def load_simulation_data(data_files, start_date, end_date, **options):
+    """Load everything that BikeSharingEnv needs for the given days, as its keyword arguments.
+
+    data_files: paths of the files by name, see REQUIRED_FILES in config.py (attributes and weather may be
+    missing). options: see load_and_process_data_with_date_range.
+    """
+    grouped_trips, grouped_bikes, station_uids, station_capacity, attributes, weather, patterns = (
+        load_and_process_data_with_date_range(
+            data_files['trips'],
+            data_files['bike_counts'],
+            station_capacity_map=build_station_capacity_mapping(data_files['bike_counts'], data_files['station_info']),
+            station_attributes_path=data_files.get('attributes'),
+            weather_data=load_weather_data(data_files['weather']) if data_files.get('weather') else None,
+            start_date=start_date,
+            end_date=end_date,
+            **options
+        )
+    )
+    distance_matrix, _ = build_distance_matrix(data_files['station_info'], station_uids)
+    logger.info(f"Simulation data: {len(station_uids)} stations, {len(grouped_trips)} time steps")
+    
+    return {
+        'grouped_trips': grouped_trips,
+        'grouped_bike_counts': grouped_bikes,
+        'station_uids': station_uids,
+        'station_capacity': station_capacity,
+        'station_attributes': attributes,
+        'weather_data': weather,
+        'station_hourly_patterns': patterns,
+        'distance_matrix': distance_matrix
+    }
