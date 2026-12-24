@@ -1,8 +1,11 @@
 import React, { useState, useEffect, useRef } from 'react';
+import L from 'leaflet';
+import 'leaflet/dist/leaflet.css';
 import { Play, Download, BarChart3, Settings, MapPin, Zap, Database, Cloud, Clock, AlertCircle, CheckCircle, Loader, X, CalendarDays, PauseCircle, Sliders, RefreshCw } from 'lucide-react';
 import { API_URL, downloadRun, getJson, postJson } from './api';
 import { approachName, describeApproach } from './approach';
 import ApproachConfiguration from './components/ApproachConfiguration';
+import ErrorBoundary from './components/ErrorBoundary';
 import NumberInput from './components/NumberInput';
 import StrategyComparison from './components/StrategyComparison';
 import TrainingCharts from './components/TrainingCharts';
@@ -35,7 +38,7 @@ const createBikeIcon = (station) => {
   const size = Math.round(
     minSize + (Math.min(capacity, maxCapacityForScaling) / maxCapacityForScaling) * (maxSize - minSize)
   );
-  return window.L.divIcon({
+  return L.divIcon({
       html: `<div style="width:${size}px; height:${size}px; background-color:${color}; border:2px solid white; border-radius:50%; display:flex; align-items:center; justify-content:center; color:white; font-weight:bold; font-size:${size > 20 ? '12px' : '10px'}; box-shadow:0 2px 4px rgba(0,0,0,0.3); cursor:pointer;">${bikes}</div>`,
       className: 'custom-bike-icon',
       iconSize: [size, size],
@@ -52,46 +55,17 @@ const LeafletWarsawMap = ({ stations }) => {
   const hasFittedBounds = useRef(false);
 
   useEffect(() => {
-    let isMounted = true;
-    let mapInstance = null;
-
-    const initMap = async () => {
-        if (!document.getElementById('leaflet-css')) {
-            const link = document.createElement('link');
-            link.id = 'leaflet-css';
-            link.rel = 'stylesheet';
-            link.href = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css';
-            link.integrity = 'sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=';
-            link.crossOrigin = '';
-            document.head.appendChild(link);
-        }
-
-        if (!window.L) {
-            const script = document.createElement('script');
-            script.src = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js';
-            script.integrity = 'sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=';
-            script.crossOrigin = '';
-            await new Promise(resolve => { script.onload = resolve; document.head.appendChild(script); });
-        }
-
-        if (!isMounted) return;
-        mapInstance = window.L.map(mapRef.current, {
-            center: [52.2297, 21.0122], // Warsaw
-            zoom: 12,
-        });
-        window.L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-            attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
-        }).addTo(mapInstance);
-        hasFittedBounds.current = false;
-        setLeafletMap(mapInstance);
-        setMarkersLayer(window.L.layerGroup().addTo(mapInstance));
-    };
-    initMap();
-
-    return () => {
-      isMounted = false;
-      if (mapInstance) mapInstance.remove();
-    };
+    const mapInstance = L.map(mapRef.current, {
+        center: [52.2297, 21.0122], // Warsaw
+        zoom: 12,
+    });
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
+    }).addTo(mapInstance);
+    hasFittedBounds.current = false;
+    setLeafletMap(mapInstance);
+    setMarkersLayer(L.layerGroup().addTo(mapInstance));
+    return () => { mapInstance.remove(); };
   }, []);
 
   useEffect(() => {
@@ -130,7 +104,7 @@ const LeafletWarsawMap = ({ stations }) => {
           </div>
         `;
         
-        window.L.marker([station.lat, station.lng], { icon: createBikeIcon(station) })
+        L.marker([station.lat, station.lng], { icon: createBikeIcon(station) })
             .bindPopup(popupContent, { maxWidth: 300 })
             .addTo(markersLayer);
         validCoords.push([station.lat, station.lng]);
@@ -1148,7 +1122,8 @@ const BikeRebalancingApp = () => {
               />
               <div> 
                 <h1 className="text-2xl font-bold text-gray-900">Bike-sharing Rebalancing Platform - RL Agent For Optimization</h1> 
-                <p className="text-sm text-gray-500">Optimize your BSS Using Custom Reward Functions</p> 
+                <p className="text-sm text-gray-500">Optimize your BSS Using Custom Reward Functions</p>
+                <p className="text-sm text-gray-500">The learning environment from the article in SoftwareX (2025), kept so that its results can be repeated</p> 
               </div>
             </div>
             
@@ -1309,51 +1284,6 @@ const BikeRebalancingApp = () => {
     </div>
   );
 };
-
-// Error Boundary Component
-class ErrorBoundary extends React.Component {
-  constructor(props) { 
-    super(props); 
-    this.state = { hasError: false, error: null, errorInfo: null }; 
-  }
-  
-  static getDerivedStateFromError(error) { 
-    return { hasError: true }; 
-  }
-  
-  componentDidCatch(error, errorInfo) { 
-    console.error('❌ React Error Boundary:', error, errorInfo); 
-    this.setState({ error, errorInfo }); 
-  }
-  
-  render() {
-    if (this.state.hasError) {
-      return (
-        <div className="min-h-screen bg-red-50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-lg shadow-lg p-6 max-w-2xl w-full">
-            <div className="flex items-center mb-4">
-              <AlertCircle className="h-8 w-8 text-red-500 mr-3" />
-              <h1 className="text-xl font-bold text-red-800">Application Error</h1>
-            </div>
-            <p className="text-gray-700 mb-4">An error occurred in the application. Please check the console or try reloading.</p>
-            <details className="bg-gray-50 rounded p-4 text-sm">
-              <summary className="cursor-pointer font-medium text-gray-800 mb-2">Error Details</summary>
-              <pre className="whitespace-pre-wrap text-red-600">{this.state.error?.toString()}</pre>
-              <pre className="whitespace-pre-wrap text-gray-600 mt-2">{this.state.errorInfo?.componentStack}</pre>
-            </details>
-            <button 
-              onClick={() => window.location.reload()} 
-              className="mt-4 bg-blue-600 text-white px-4 py-2 rounded hover:bg-blue-700"
-            >
-              Reload Application
-            </button>
-          </div>
-        </div>
-      );
-    }
-    return this.props.children;
-  }
-}
 
 const BikeRebalancingAppWithErrorBoundary = () => ( 
   <ErrorBoundary> 

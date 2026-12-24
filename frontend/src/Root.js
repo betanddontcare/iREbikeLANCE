@@ -5,6 +5,7 @@ import '@fontsource/overpass/700.css';
 import '@fontsource/overpass/800.css';
 import ArticleMode from './App';
 import { getJson } from './api';
+import ErrorBoundary from './components/ErrorBoundary';
 import AgentsPage, { isTraining } from './simulator/AgentsPage';
 import SimulatorPage from './simulator/SimulatorPage';
 import SweepPage from './simulator/SweepPage';
@@ -150,7 +151,9 @@ const Root = () => {
         </div>
       </header>
       {/* The article mode asks the backend on its own, so it is there only when opened */}
-      {page === 'article' ? <ArticleMode /> : <Simulator page={page} onPage={open} onSystem={setSystem} />}
+      {page === 'article' ? <ArticleMode /> : (
+        <ErrorBoundary><Simulator page={page} onPage={open} onSystem={setSystem} /></ErrorBoundary>
+      )}
     </div>
   );
 };
