@@ -26,7 +26,8 @@ const training = {
   seed: 1, fleet: null, goals: defaults.goals, periods: [['2023-05-15', '2023-09-10']], test_start: '2023-09-11', test_days: 7
 };
 const info = {
-  name: 'Warsaw, Veturilo 2023', first_day: '2023-05-06', last_day: '2023-11-29', has_weather: true, stations, scenario: defaults, training
+  name: 'Warsaw, Veturilo 2023', first_day: '2023-05-06', last_day: '2023-11-29', has_weather: true, has_relocations: true, known_bikes: true,
+  currency: 'PLN', stations, scenario: defaults, training
 };
 const agent = (changes = {}) => ({
   id: 'tours', name: 'Tours', created: '2026-12-24T14:00:00', training: { ...training, steps: 300000 }, usable: true, status: 'done',

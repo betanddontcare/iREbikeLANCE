@@ -40,6 +40,7 @@ from simulator.strategies import Planner, SimpleRule, Strategy, planned_changes,
 ALGORITHMS = {'PPO': PPO, 'A2C': A2C, 'DQN': DQN}
 WAIT_MINUTES = 15
 REWARD_SCALE = 0.2
+TRAINING_DAYS = 7                # simulated days in one episode
 
 TOURS = 12                       # tours to choose from in the first approach
 TOUR_FEATURES = 13
@@ -168,8 +169,8 @@ class TruckEnv(gym.Env):
 
     metadata = {'render_modes': []}
 
-    def __init__(self, dataset, model, fleet, periods, approach='tours', reward='expected', goals=Goals(), days=7,
-                 seed=0):
+    def __init__(self, dataset, model, fleet, periods, approach='tours', reward='expected', goals=Goals(),
+                 days=TRAINING_DAYS, seed=0):
         super().__init__()
         self.dataset, self.model = dataset, model
         self.draw_fleet = fleet if callable(fleet) else lambda generator: fleet

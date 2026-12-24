@@ -18,7 +18,7 @@ from simulator import engine
 MEASURES = (
     ('served_share', 'People served', '%', 100, 1), ('served_a_day', 'Served a day', '', 1, 0),
     ('empty_share', 'Time without bikes', '%', 100, 1), ('relocated_a_day', 'Bikes moved a day', '', 1, 0),
-    ('truck_km_a_day', 'Truck distance a day', 'km', 1, 0), ('cost_a_day', 'Cost of trucks a day', 'PLN', 1, 0)
+    ('truck_km_a_day', 'Truck distance a day', 'km', 1, 0), ('cost_a_day', 'Cost of trucks a day', 'currency', 1, 0)
 )
 COLORS = ('#257de0', '#f47230', '#00b894', '#f2a600', '#ee7fac', '#008a17')  # in this order for color-blind readers
 MAP_COLORS = ('#cce3fd', '#9dc8f7', '#6aabf1', '#338ced', '#2370cd', '#1757ac', '#0e3d7e')
@@ -144,7 +144,8 @@ def build_page(answers, repeats, records=None, title='Simulation report'):
         rows.append(['What really happened (served: estimate)', f"{records['served_share'] * 100:.1f}",
                      f"{records['rentals_a_day']:,.0f}", f"{records['empty_share'] * 100:.1f}", f"{records['relocated_a_day']:,.0f}",
                      '–', '–'])
-    header = ['Scenario'] + [f'{name} [{unit}]' if unit else name for _, name, unit, _, _ in MEASURES]
+    currency = data.notes.get('currency', 'PLN')
+    header = ['Scenario'] + [f"{name} [{unit.replace('currency', currency)}]" if unit else name for _, name, unit, _, _ in MEASURES]
     parts = [
         f'<h1>{escape(title)}</h1>',
         f'<p class="quiet">{escape(data.name)}, {first.days} days from {escape(first.start)}, {repeats} simulations of each scenario. '
@@ -157,7 +158,7 @@ def build_page(answers, repeats, records=None, title='Simulation report'):
             difference = answer.against(answers[0])
             rows.append([answer.scenario.name] + [number(difference[name], factor, digits, '+') for name, _, _, factor, digits in MEASURES]
                         + [number(difference['cost_of_a_trip'], 1, 2)])
-        parts += [f'<h2>Differences to “{escape(first.name)}”</h2>', _table(header + ['Cost of one more trip [PLN]'], rows)]
+        parts += [f'<h2>Differences to “{escape(first.name)}”</h2>', _table(header + [f'Cost of one more trip [{currency}]'], rows)]
     parts += ['<h2>People served by hour</h2>', _clock(answers[:len(COLORS)])]
     if len(answers) > len(COLORS):
         parts.append(f'<p class="quiet">The first {len(COLORS)} scenarios; all are in the tables.</p>')

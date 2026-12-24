@@ -8,9 +8,9 @@ import { formatNumber, nameOf, shareText, toBackend, usesTrucks } from './scenar
 import { SETTINGS, balances, bestValue, listText, parseValues } from './sweeps';
 
 const INPUT = 'w-full border border-line rounded px-2 pt-1.5 pb-1 bg-white text-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-plate';
-const pln = (value) => `${formatNumber([value, null])} PLN`;
 
-const SweepResults = ({ run, tripValue, onTripValue }) => {
+const SweepResults = ({ run, currency, tripValue, onTripValue }) => {
+  const money = (value) => `${formatNumber([value, null])} ${currency}`;
   const [error, setError] = useState(null);
   const setting = SETTINGS.find(item => item.name === run.setting);
   const values = run.values.map(setting.toPage);
@@ -28,17 +28,17 @@ const SweepResults = ({ run, tripValue, onTripValue }) => {
       <div>
         <h2 className="text-2xl lg:text-[1.7rem] leading-tight font-extrabold max-w-[48ch]">
           {hasCosts
-            ? `When a trip is worth ${tripValue} PLN, the best choice is ${text(best)}${isTrucks ? '' : ` (${setting.label.toLowerCase()})`}.`
+            ? `When a trip is worth ${tripValue} ${currency}, the best choice is ${text(best)}${isTrucks ? '' : ` (${setting.label.toLowerCase()})`}.`
             : `${setting.label}: with ${values[top]} most people get a bike, ${shareText(run.answers[top].table.served_share)}.`}
         </h2>
         {hasCosts && (
           <div className="mt-3 flex flex-wrap items-end gap-x-8 gap-y-3 text-sm">
             <label>
-              <span className="block mb-1">Value of one trip for the city <span className="text-quiet">[PLN]</span></span>
+              <span className="block mb-1">Value of one trip for the city <span className="text-quiet">[{currency}]</span></span>
               <NumberInput min="0" step="0.5" value={tripValue} onChange={onTripValue} className={`${INPUT} max-w-[8rem]`} />
             </label>
             <p className="max-w-[60ch] text-quiet">
-              {best > 0 && `It gives ${pln(results[best].mean)} a day more than ${text(0)}, after the costs of trucks. `}
+              {best > 0 && `It gives ${money(results[best].mean)} a day more than ${text(0)}, after the costs of trucks. `}
               {similar.length > 0 && `${listText(similar.map(index => values[index]))} may be as good: the difference is within the margin of error. `}
               The value of a trip is your assumption: nobody measured it.
             </p>
@@ -66,7 +66,7 @@ const SweepResults = ({ run, tripValue, onTripValue }) => {
               series={[{ name: 'balance', color: '#00b894', points: results.map(({ mean, margin }, index) => ({ x: values[index], y: mean, margin })) }]}
               format={(value) => `${formatNumber([value, null])}`}
             />
-            <p className="text-xs text-quiet">PLN a day: value of additional trips minus additional costs of trucks.</p>
+            <p className="text-xs text-quiet">{currency} a day: value of additional trips minus additional costs of trucks.</p>
           </figure>
         )}
       </div>
@@ -90,13 +90,13 @@ const SweepResults = ({ run, tripValue, onTripValue }) => {
                 <td className="py-2 px-3">{shareText(answer.table.served_share)}</td>
                 <td className="py-2 px-3">{formatNumber(answer.table.served_a_day)}</td>
                 <td className="py-2 px-3">{shareText(answer.table.empty_share)}</td>
-                {hasCosts && <td className="py-2 px-3">{formatNumber(answer.table.cost_a_day)} PLN</td>}
+                {hasCosts && <td className="py-2 px-3">{formatNumber(answer.table.cost_a_day)} {currency}</td>}
                 {hasCosts && (
                   <td className="py-2 px-3">
-                    {answer.against_previous ? `${formatNumber(answer.against_previous.cost_of_a_trip, { digits: 2 })}${answer.against_previous.cost_of_a_trip[0] === null ? '' : ' PLN'}` : '–'}
+                    {answer.against_previous ? `${formatNumber(answer.against_previous.cost_of_a_trip, { digits: 2 })}${answer.against_previous.cost_of_a_trip[0] === null ? '' : ` ${currency}`}` : '–'}
                   </td>
                 )}
-                {hasCosts && <td className="py-2 pl-3 pr-1">{pln(results[index].mean)}</td>}
+                {hasCosts && <td className="py-2 pl-3 pr-1">{money(results[index].mean)}</td>}
               </tr>
             ))}
           </tbody>
@@ -170,7 +170,7 @@ const SweepPage = ({ info, strategies, common, onCommon, scenarios, simulation }
         {(mistake ?? error) && <p role="alert" className="text-lost font-semibold">{mistake ?? error}</p>}
       </aside>
       <div className="min-w-0 bg-white">
-        {run ? <SweepResults key={run.id} run={run} tripValue={tripValue} onTripValue={setTripValue} /> : (
+        {run ? <SweepResults key={run.id} run={run} currency={info.currency} tripValue={tripValue} onTripValue={setTripValue} /> : (
           <div className="px-4 py-6 max-w-[70ch]">
             <h2 className="text-2xl leading-tight font-extrabold">How many trucks pay off?</h2>
             <p className="mt-2 text-quiet">

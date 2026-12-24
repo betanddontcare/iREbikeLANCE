@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, fields, replace
 
 import numpy as np
+import pandas as pd
 
 from simulator.dataset import distances_km
 from simulator.demand import Demand, DemandModel, recorded_demand
@@ -157,9 +158,9 @@ def check(dataset, scenario):
             raise ValueError(f"The event at '{event.station}' must start and end in the simulated days")
         if not 0 <= event.visitors <= 100_000:
             raise ValueError("An event has 0-100,000 visitors")
+    if (scenario.weather or scenario.goals.weather_factors) and not dataset.weather:
+        raise ValueError("These data have no weather")
     if scenario.weather:
-        if not dataset.weather:
-            raise ValueError("These data have no weather")
         if scenario.weather.like:
             hour = dataset.minute(scenario.weather.like) // 60
             if hour < 0 or hour + 24 > len(dataset.weather['temperature']):
@@ -167,6 +168,27 @@ def check(dataset, scenario):
     if scenario.strategy == 'agent':
         from simulator.agents import check_trained
         check_trained(scenario.agent)
+
+
+def default_scenario(dataset, name='My scenario'):
+    """A scenario that suits the data: two weeks, where there are so many days."""
+    racks_only = {'rack_limit': 1.0} if dataset.notes.get('bikes_only_in_racks') else {}
+    scenario = Scenario(name=name, **racks_only)
+    try:
+        period_of(dataset, scenario)
+        return scenario
+    except ValueError:
+        pass
+    # Other data than from Warsaw: from the Monday closest to the middle
+    first_day = dataset.local_time(int(dataset.reading_minutes[0])).ceil('D')
+    whole_days = (dataset.local_time(dataset.end) - first_day).days
+    if whole_days < 1:
+        raise ValueError("The data have no whole day")
+    days = min(scenario.days, whole_days)
+    middle = first_day + pd.Timedelta(days=(whole_days - days) // 2)
+    monday = middle - pd.Timedelta(days=middle.dayofweek)
+    start = monday if monday >= first_day else middle
+    return replace(scenario, start=start.strftime('%Y-%m-%d'), days=days)
 
 
 class ChangedModel:
@@ -226,6 +248,7 @@ class World:
             source = data.minute(change.like) // 60 + hour_of_day
             for values in weather.values():
                 values[self.hours] = values[source]
+        weather['condition'] = weather['condition'].astype('U60')
         weather['temperature'][self.hours] += change.temperature
         weather['rain'][self.hours] += change.rain
         if change.rain > 0:
@@ -456,7 +479,7 @@ class Laboratory:
     def records_for(self, scenarios):
         """What really happened in the days of the scenarios, or None when there is nothing to compare."""
         periods = {(scenario.start, scenario.days, scenario.demand) for scenario in scenarios}
-        if len(periods) > 1 or scenarios[0].demand == 'recorded':
+        if len(periods) > 1 or scenarios[0].demand == 'recorded' or not self.dataset.known_bikes:
             return None
         return self.records(scenarios[0].start, scenarios[0].days)
 

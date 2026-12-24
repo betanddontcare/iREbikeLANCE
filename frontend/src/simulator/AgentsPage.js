@@ -66,7 +66,7 @@ const AgentCard = ({ agent, onStop, onRemove, onUse }) => {
   );
 };
 
-const TrainingForm = ({ defaults, fleet, isBusy, onTrain }) => {
+const TrainingForm = ({ defaults, fleet, currency, isBusy, onTrain }) => {
   const [name, setName] = useState('My agent');
   const [training, setTraining] = useState(defaults);
   const set = (key) => (value) => setTraining({ ...training, [key]: value });
@@ -126,7 +126,7 @@ const TrainingForm = ({ defaults, fleet, isBusy, onTrain }) => {
         />
         <span>Learn with many different fleets, so that the agent can work with any</span>
       </label>
-      {training.fleet && <div className="col-span-2"><FleetPart fleet={training.fleet} onChange={set('fleet')} isOpen /></div>}
+      {training.fleet && <div className="col-span-2"><FleetPart fleet={training.fleet} currency={currency} onChange={set('fleet')} isOpen /></div>}
       <button
         type="submit" disabled={isBusy}
         className="col-span-2 bg-plate text-white font-bold text-lg rounded pt-3 pb-2 hover:bg-[#143f75] disabled:bg-[#9aa8ba]"
@@ -155,7 +155,7 @@ const AgentsPage = ({ info, strategies, onRefresh, onUse }) => {
       <aside className="bg-paper lg:border-r border-line lg:sticky lg:top-0 lg:h-screen lg:overflow-y-auto p-4" aria-label="New agent">
         <h2 className="text-lg font-extrabold mb-3">Train a new agent</h2>
         <TrainingForm
-          defaults={info.training} fleet={info.scenario.fleet} isBusy={agents.some(isTraining)}
+          defaults={info.training} fleet={info.scenario.fleet} currency={info.currency} isBusy={agents.some(isTraining)}
           onTrain={(name, training) => attempt(() => postJson('simulator/agents', { name, training }))}
         />
         {error && <p role="alert" className="mt-3 text-sm text-lost font-semibold">{error}</p>}

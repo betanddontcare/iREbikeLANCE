@@ -13,12 +13,10 @@ from flask import Blueprint, jsonify, request, send_file
 from werkzeug.exceptions import HTTPException
 
 from simulator import agents
-from simulator.dataset import Dataset
-from simulator.learning import Training
 from simulator.own import describe_own
 from simulator.report import by_clock, pack_report
-from simulator.scenario import STRATEGIES, Laboratory, Scenario, changed, check
-from simulator.warsaw import WARSAW_FILE
+from simulator.scenario import STRATEGIES, Laboratory, Scenario, changed, check, default_scenario
+from simulator.system import load_system
 
 logger = logging.getLogger(__name__)
 
@@ -121,8 +119,7 @@ def plain(value):
 class Service:
     """Data, laboratory and runs of the running backend."""
 
-    def __init__(self, path=WARSAW_FILE):
-        self.path = path
+    def __init__(self):
         self.runs = OrderedDict()
         self.lock = threading.Lock()        # for the list of runs
         self.loading = threading.Lock()
@@ -133,7 +130,7 @@ class Service:
     def laboratory(self):
         with self.loading:
             if self._laboratory is None:
-                self._laboratory = Laboratory(Dataset.load(self.path))
+                self._laboratory = Laboratory(load_system())
             return self._laboratory
 
     def start(self, run):
@@ -206,12 +203,14 @@ def info():
     first, last = data.local_time([data.reading_minutes[0], data.end]).strftime('%Y-%m-%d')
     return answer({
         'name': data.name, 'first_day': first, 'last_day': last, 'has_weather': bool(data.weather),
+        'has_relocations': bool(data.trip_relocated.any()), 'known_bikes': data.known_bikes,
+        'currency': data.notes.get('currency', 'PLN'),
         'stations': [
             {'id': str(uid), 'name': str(name), 'lat': float(lat), 'lon': float(lon), 'racks': int(racks)}
             for uid, name, lat, lon, racks in zip(
                 data.station_ids, data.station_names, data.lat, data.lon, data.racks)
         ],
-        'scenario': Scenario(name='My scenario').to_dict(), 'training': agents.training_to_dict(Training())
+        'scenario': default_scenario(data).to_dict(), 'training': agents.default_training(data)
     })
 
 

@@ -15,13 +15,15 @@ import shutil
 import subprocess
 import sys
 import time
+from dataclasses import replace
 
+import pandas as pd
 import psutil
 
-from simulator.dataset import Dataset
 from simulator.files import read_json, write_json
-from simulator.learning import load_agent, save_agent, train, training_from_dict, training_to_dict
-from simulator.warsaw import DATA_DIR, WARSAW_FILE
+from simulator.learning import TRAINING_DAYS, Training, load_agent, save_agent, train, training_from_dict, training_to_dict
+from simulator.system import load_system
+from simulator.warsaw import DATA_DIR
 
 logger = logging.getLogger(__name__)
 
@@ -79,6 +81,22 @@ def list_agents(agents_dir=None):
         return []
     agents = [describe(name, agents_dir) for name in sorted(os.listdir(agents_dir))]
     return sorted(filter(None, agents), key=lambda agent: agent['created'] or '', reverse=True)
+
+
+def default_training(dataset):
+    """Days for the training and for the test that suit the data, as plain settings."""
+    training = Training()
+    first = dataset.local_time(int(dataset.reading_minutes[0])).ceil('D')
+    last = dataset.local_time(dataset.end).floor('D') - pd.Timedelta(days=1)  # the last whole day
+    test = pd.Timestamp(training.test_start)
+    if first <= pd.Timestamp(training.periods[0][0]) and test + pd.Timedelta(days=training.test_days - 1) <= last:
+        return training_to_dict(training)
+    test_days = min(training.test_days, (last - first).days + 1 - TRAINING_DAYS)
+    if test_days < 1:
+        return training_to_dict(training)  # too few days for any training; it will be explained when it starts
+    test = last - pd.Timedelta(days=test_days - 1)
+    days = [moment.strftime('%Y-%m-%d') for moment in (first, test - pd.Timedelta(days=1), test)]
+    return training_to_dict(replace(training, periods=((days[0], days[1]),), test_start=days[2], test_days=test_days))
 
 
 def create(name, training, agents_dir=None):
@@ -167,7 +185,10 @@ def train_in_folder(folder, dataset=None, parts=20):
     began = time.time()
 
     def save(algorithm):
-        save_agent(algorithm, training, os.path.join(folder, AGENT_NAME), name=settings['name'], created=settings['created'])
+        save_agent(
+            algorithm, training, os.path.join(folder, AGENT_NAME), name=settings['name'], created=settings['created'],
+            system=dataset.name
+        )
 
     def report(steps, tests, algorithm):
         progress['steps'], progress['seconds'] = int(steps), round(time.time() - began)
@@ -178,7 +199,7 @@ def train_in_folder(folder, dataset=None, parts=20):
                     ', '.join(f'{name} {share * 100:.2f}%' for name, share in tests.items()))
 
     try:
-        dataset = dataset or Dataset.load(WARSAW_FILE)
+        dataset = dataset or load_system()
         save(train(dataset, training, report, parts))
         progress.update(status='done', steps=training.steps, seconds=round(time.time() - began), process=None)
     except Exception as error:

@@ -24,7 +24,7 @@ export const usesTrucks = (scenario) => !['none', 'operator'].includes(scenario.
 
 // Strategies to choose from, in groups: [{ value, group, label, text, disabled }]
 export const strategyOptions = (strategies) => [
-  ...(strategies?.built_in ?? Object.keys(BUILT_IN)).filter(id => BUILT_IN[id])
+  ...(strategies?.built_in ?? Object.keys(BUILT_IN)).filter(id => BUILT_IN[id]) // the agent is listed by its names
     .map(id => ({ value: id, group: 'Built in', label: BUILT_IN[id][0], text: BUILT_IN[id][1] })),
   ...(strategies?.agents ?? []).filter(agent => agent.usable).map(agent => ({
     value: `agent:${agent.id}`, group: 'Trained agents', label: agent.name,

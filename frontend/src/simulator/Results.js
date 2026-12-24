@@ -13,7 +13,7 @@ const MEASURES = [
   { name: 'empty_share', title: 'Time without bikes', unit: '%', factor: 100, digits: 1 },
   { name: 'relocated_a_day', title: 'Bikes moved a day', digits: 0 },
   { name: 'truck_km_a_day', title: 'Truck distance a day', unit: ' km', digits: 0 },
-  { name: 'cost_a_day', title: 'Cost of trucks a day', unit: ' PLN', digits: 0 }
+  { name: 'cost_a_day', title: 'Cost of trucks a day', unit: 'currency', digits: 0 }
 ];
 
 const show = (pair, { unit = '', ...format }, sign = false) => {
@@ -21,8 +21,9 @@ const show = (pair, { unit = '', ...format }, sign = false) => {
   return text === '–' ? text : text.includes(' ± ') ? text.replace(' ± ', `${unit} ± `) : `${text}${unit}`;
 };
 
-export const ResultsTable = ({ run }) => {
+export const ResultsTable = ({ run, currency }) => {
   const isCompared = run.answers.length > 1;
+  const measures = MEASURES.map(measure => measure.unit === 'currency' ? { ...measure, unit: ` ${currency}` } : measure);
   const records = run.records && {
     served_share: [run.records.served_share, null], served_a_day: [run.records.rentals_a_day, null],
     empty_share: [run.records.empty_share, null], relocated_a_day: [run.records.relocated_a_day, null]
@@ -33,7 +34,7 @@ export const ResultsTable = ({ run }) => {
         <thead>
           <tr className="text-left align-bottom border-b-2 border-plate">
             <th scope="col" className="py-2 pr-4 font-bold">Scenario</th>
-            {MEASURES.map(({ name, title }) => (
+            {measures.map(({ name, title }) => (
               <th key={name} scope="col" className="py-2 px-3 font-bold text-right max-w-[8.5rem]">{title}</th>
             ))}
             {isCompared && <th scope="col" className="py-2 pl-3 font-bold text-right max-w-[8.5rem]">Cost of one more trip</th>}
@@ -45,7 +46,7 @@ export const ResultsTable = ({ run }) => {
               <th scope="row" className="py-3 pr-4 font-semibold text-left min-w-[13rem]">
                 <span className="flex gap-2"><Letter index={index} /><span className="pt-0.5">{answer.scenario.name}</span></span>
               </th>
-              {MEASURES.map(measure => (
+              {measures.map(measure => (
                 <td key={measure.name} className="py-3 px-3 text-right tabular-nums whitespace-nowrap">
                   <span className="font-semibold">{show(answer.table[measure.name], measure)}</span>
                   {answer.against_first && (
@@ -57,7 +58,7 @@ export const ResultsTable = ({ run }) => {
               ))}
               {isCompared && (
                 <td className="py-3 pl-3 text-right tabular-nums whitespace-nowrap font-semibold">
-                  {answer.against_first ? show(answer.against_first.cost_of_a_trip, { unit: ' PLN', digits: 2 }) : '–'}
+                  {answer.against_first ? show(answer.against_first.cost_of_a_trip, { unit: ` ${currency}`, digits: 2 }) : '–'}
                 </td>
               )}
             </tr>
@@ -68,7 +69,7 @@ export const ResultsTable = ({ run }) => {
                 What really happened on these days
                 <span className="block text-xs">The first number is an estimate: nobody recorded people who left.</span>
               </th>
-              {MEASURES.map(measure => (
+              {measures.map(measure => (
                 <td key={measure.name} className="py-3 px-3 text-right tabular-nums whitespace-nowrap">
                   {records[measure.name] ? show(records[measure.name], measure) : '–'}
                 </td>
@@ -171,7 +172,7 @@ const Results = ({ run, info }) => {
         {error && <p role="alert" className="mt-2 text-sm text-lost font-semibold">{error}</p>}
       </div>
       <Replay key={run.id} run={run} info={info} />
-      <section className="px-4" aria-label="Results"><ResultsTable run={run} /></section>
+      <section className="px-4" aria-label="Results"><ResultsTable run={run} currency={info.currency} /></section>
       <section className="px-4 grid gap-x-10 gap-y-8 xl:grid-cols-[3fr_2fr]" aria-label="Details">
         <HourChart run={run} />
         <WorstStations key={run.id} run={run} info={info} />

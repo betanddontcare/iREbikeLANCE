@@ -34,8 +34,8 @@ const Part = ({ title, summary, children, isOpen = false }) => (
   </details>
 );
 
-export const StrategyField = ({ scenario, strategies, onChange }) => {
-  const options = strategyOptions(strategies);
+export const StrategyField = ({ scenario, info, strategies, onChange }) => {
+  const options = strategyOptions(strategies).filter(option => info.has_relocations || option.value !== 'operator');
   const chosen = options.find(option => option.value === strategyValue(scenario));
   return (
     <SelectField
@@ -54,7 +54,7 @@ export const StrategyField = ({ scenario, strategies, onChange }) => {
   );
 };
 
-export const FleetPart = ({ fleet, onChange, isOpen }) => {
+export const FleetPart = ({ fleet, currency, onChange, isOpen }) => {
   const set = (name) => (value) => onChange({ ...fleet, [name]: value });
   const [first, last] = fleet.shift;
   return (
@@ -68,8 +68,8 @@ export const FleetPart = ({ fleet, onChange, isOpen }) => {
       <NumberField label="Speed" unit="km/h" min="1" step="1" value={fleet.speed_kmh} onChange={set('speed_kmh')} />
       <NumberField label="Time per stop" unit="min" min="0" step="0.5" value={fleet.stop_minutes} onChange={set('stop_minutes')} />
       <NumberField label="Time per bike" unit="min" min="0" step="0.25" value={fleet.bike_minutes} onChange={set('bike_minutes')} />
-      <NumberField label="Truck with driver" unit="PLN/h" min="0" value={fleet.hour_cost} onChange={set('hour_cost')} />
-      <NumberField label="Driving" unit="PLN/km" min="0" step="0.1" value={fleet.km_cost} onChange={set('km_cost')} />
+      <NumberField label="Truck with driver" unit={`${currency}/h`} min="0" value={fleet.hour_cost} onChange={set('hour_cost')} />
+      <NumberField label="Driving" unit={`${currency}/km`} min="0" step="0.1" value={fleet.km_cost} onChange={set('km_cost')} />
     </Part>
   );
 };
@@ -209,9 +209,9 @@ const ScenarioEditor = ({ scenario, info, common, strategies, onChange, isPlacin
             onChange={(event) => set('name')(event.target.value)} className={INPUT}
           />
         </Field>
-        <StrategyField scenario={scenario} strategies={strategies} onChange={onChange} />
+        <StrategyField scenario={scenario} info={info} strategies={strategies} onChange={onChange} />
       </div>
-      {usesTrucks(scenario) && <FleetPart fleet={scenario.fleet} onChange={set('fleet')} isOpen />}
+      {usesTrucks(scenario) && <FleetPart fleet={scenario.fleet} currency={info.currency} onChange={set('fleet')} isOpen />}
 
       <Part title="People and weather" summary={isRecorded ? 'as recorded' : demandChanges || 'as recorded'}>
         {isRecorded ? (
@@ -269,7 +269,7 @@ const ScenarioEditor = ({ scenario, info, common, strategies, onChange, isPlacin
       {!['none', 'operator', 'random', 'rule', 'agent'].includes(scenario.strategy) && (
         <Part title="What counts" summary={goals.km_cost || goals.bike_cost || goals.crowding_cost || goals.weather_factors ? 'changed' : 'trips only'}>
           <p className="col-span-2 text-sm text-quiet">
-            Trucks go only where a tour brings more than it costs. Use one unit for all numbers, for example PLN.
+            Trucks go only where a tour brings more than it costs. Use one unit for all numbers, for example {info.currency}.
           </p>
           <NumberField label="Trip saved" min="0" step="0.5" value={goals.trip_value} onChange={setGoal('trip_value')} />
           <NumberField label="Kilometre" min="0" step="0.1" value={goals.km_cost} onChange={setGoal('km_cost')} />

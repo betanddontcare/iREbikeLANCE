@@ -38,6 +38,7 @@ class Dataset:
     weather: dict = field(default_factory=dict)   # hourly arrays: temperature, rain, wind, condition
     features: dict = field(default_factory=dict)  # one array per station attribute
     holidays: tuple = ()                # local dates that are not working days
+    known_bikes: bool = True            # False: only trips are known, and the single reading has usual numbers of bikes
     notes: dict = field(default_factory=dict)     # how the data were prepared
 
     def __post_init__(self):
@@ -106,6 +107,8 @@ class Dataset:
 
     def bikes_at(self, minute):
         """Bikes at stations at the given minute, before anybody takes a bike in this minute."""
+        if not self.known_bikes:
+            return self.reading_bikes[0].astype(np.int64)
         last = np.searchsorted(self.reading_minutes, minute, side='right') - 1
         if last < 0:
             raise ValueError("There are no readings before this moment")
@@ -133,6 +136,8 @@ class Dataset:
         taken to the workshop. Bikes disappear right after a reading and appear right before one, like in the
         trips, so replaying the trips together with these changes gives exactly the recorded readings.
         """
+        if not self.known_bikes:
+            return tuple(np.zeros(0, dtype=np.int64) for _ in range(3))
         return changes_without_trips(
             self.reading_minutes, self.reading_bikes, self.trip_from, self.trip_to, self.trip_start, self.trip_end
         )
@@ -143,7 +148,7 @@ class Dataset:
         """Write everything to one compressed file."""
         info = {
             'name': self.name, 'timezone': self.timezone, 'start': str(self.start),
-            'holidays': [str(date) for date in self.holidays], 'notes': self.notes,
+            'holidays': [str(date) for date in self.holidays], 'known_bikes': self.known_bikes, 'notes': self.notes,
             'features': list(self.features), 'weather': list(self.weather)
         }
         readings = np.vstack([self.reading_bikes[:1], np.diff(self.reading_bikes, axis=0)])
@@ -180,7 +185,7 @@ class Dataset:
                 trip_relocated=np.unpackbits(data['trip_relocated'], count=len(trip_start)).astype(bool),
                 weather={name: data[f'weather_{name}'] for name in info['weather']},
                 features={name: data[f'feature_{name}'] for name in info['features']},
-                holidays=tuple(info['holidays']), notes=info['notes']
+                holidays=tuple(info['holidays']), known_bikes=info.get('known_bikes', True), notes=info['notes']
             )
 
 

@@ -17,8 +17,8 @@ import sys
 
 from simulator.dataset import Dataset
 from simulator.report import pack_report
-from simulator.scenario import Laboratory, Scenario, sweep
-from simulator.warsaw import WARSAW_FILE
+from simulator.scenario import Laboratory, Scenario, default_scenario, sweep
+from simulator.system import data_file
 
 # Name in the results, title, factor and digits
 COLUMNS = (
@@ -116,15 +116,15 @@ def simulate(options):
 
 def train_agent(options):
     from simulator import agents  # only when needed, because it takes a few seconds
-    settings = {}
+    dataset, settings = Dataset.load(options.data), {}
     if options.settings:
         with open(options.settings, encoding='utf-8') as file:
             settings = json.load(file)
-    training = agents.training_from_dict(settings.get('training', settings))
+    training = agents.training_from_dict({**agents.default_training(dataset), **settings.get('training', settings)})
     agent = agents.create(options.name or settings.get('name', 'Agent'), training)
     logging.basicConfig(level=logging.INFO, format='%(asctime)s  %(message)s', datefmt='%H:%M:%S')
     folder = agents.folder_of(agent)
-    if not agents.train_in_folder(folder, Dataset.load(options.data)):
+    if not agents.train_in_folder(folder, dataset):
         raise ValueError(f"The training failed; see {folder}")
     print(f"The agent is in {folder}. Use it in scenarios with: \"strategy\": \"agent\", \"agent\": \"{agent}\"")
 
@@ -144,7 +144,7 @@ def list_agents():
 
 def main(arguments=None):
     parser = argparse.ArgumentParser(prog='python -m simulator', description='Simulate a bike-sharing system.')
-    parser.add_argument('--data', default=WARSAW_FILE, help='data set (default: Warsaw 2023)')
+    parser.add_argument('--data', default=data_file(), help='data set (default: SIMULATOR_DATA or Warsaw 2023)')
     parser.add_argument('--repeats', type=int, default=5, help='simulations of each scenario (default: 5)')
     commands = parser.add_subparsers(dest='command', required=True)
     add_scenario_commands(commands)
@@ -153,7 +153,7 @@ def main(arguments=None):
 
     try:
         if options.command == 'example':
-            print(json.dumps(Scenario(name='My scenario').to_dict(), indent=2))
+            print(json.dumps(default_scenario(Dataset.load(options.data)).to_dict(), indent=2))
         elif options.command == 'train':
             train_agent(options)
         elif options.command == 'agents':

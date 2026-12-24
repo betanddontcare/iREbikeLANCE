@@ -119,14 +119,19 @@ class DemandHistory:
         users = ~dataset.trip_relocated
         hours = dataset.end // 60 + 1
         self.dataset = dataset
-        self.reading_gap = float(np.median(np.diff(dataset.reading_minutes)))
         self.trip = np.nonzero(users)[0]
-        self.exposure = _time_at_levels(dataset.reading_minutes, dataset.reading_bikes, hours)
-
         start, origin = dataset.trip_start[users], dataset.trip_from[users]
-        reading = np.searchsorted(dataset.reading_minutes, start, side='right') - 1
-        level = np.clip(dataset.reading_bikes[reading, origin], 0, LEVELS - 1)
-        counted = np.diff(dataset.reading_minutes, append=np.iinfo(np.int64).max)[reading] <= LONGEST_GAP
+        if dataset.known_bikes:
+            self.reading_gap = float(np.median(np.diff(dataset.reading_minutes)))
+            self.exposure = _time_at_levels(dataset.reading_minutes, dataset.reading_bikes, hours)
+            reading = np.searchsorted(dataset.reading_minutes, start, side='right') - 1
+            level = np.clip(dataset.reading_bikes[reading, origin], 0, LEVELS - 1)
+            counted = np.diff(dataset.reading_minutes, append=np.iinfo(np.int64).max)[reading] <= LONGEST_GAP
+        else:  # without readings every station is taken for one that always had many bikes
+            self.reading_gap = 0.0
+            self.exposure = np.zeros((hours, dataset.n_stations, LEVELS), dtype=np.float32)
+            self.exposure[:, :, LEVELS - 1] = 1
+            level, counted = np.full(len(start), LEVELS - 1), np.ones(len(start), dtype=bool)
         self.rentals = np.zeros((hours, dataset.n_stations, LEVELS), dtype=np.float32)
         np.add.at(self.rentals, (start[counted] // 60, origin[counted], level[counted]), 1)
         self.returns = np.zeros((hours, dataset.n_stations), dtype=np.float32)
@@ -212,7 +217,7 @@ class DemandModel:
         rentals_in_cell = np.stack([rentals[hours].sum(axis=0) for hours in by_cell]).astype(float)
         rentals_at_level = history.rentals[used].sum(axis=(0, 1)).astype(float)
 
-        usable = np.array([0, 0.5, 0.8, 1, 1, 1], dtype=float)
+        usable = np.array([0, 0.5, 0.8, 1, 1, 1] if dataset.known_bikes else [0, 1, 1, 1, 1, 1], dtype=float)
         intensity = np.ones(len(used))
         rate = self._shrink(rentals_in_cell, np.stack([history.exposure[hours].sum(axis=(0, 2)) for hours in by_cell]))
         for _ in range(iterations):
@@ -226,14 +231,16 @@ class DemandModel:
             expected = np.einsum('hs,hs->h', rate[self.cell], open_hours)
             intensity = np.divide(rentals.sum(axis=1), expected, out=np.ones(len(used)), where=expected > 0)
             for hours in by_cell:
-                intensity[hours] /= max(np.average(intensity[hours], weights=expected[hours]), 1e-9)
+                if expected[hours].sum() > 0:  # there may be hours in which nobody ever rides
+                    intensity[hours] /= max(np.average(intensity[hours], weights=expected[hours]), 1e-9)
             found = np.divide(rentals_at_level, rentals_expected, out=np.zeros(LEVELS), where=rentals_expected > 0)
-            usable[1:-1] = np.clip(usable[1:-1] * found[1:-1] / found[-1], 0.01, 1)
+            if dataset.known_bikes:
+                usable[1:-1] = np.clip(usable[1:-1] * found[1:-1] / found[-1], 0.01, 1)
 
         self.rate, self.usable = rate, usable
         self.open_hours = open_hours  # [hour, station], weighted by the chance to rent
         # Without any correction for empty stations: rentals and returns per hour as recorded
-        hours_in_cell = np.stack([intensity[hours].sum() for hours in by_cell])[:, None]
+        hours_in_cell = np.maximum([intensity[hours].sum() for hours in by_cell], 1e-9)[:, None]
         self.recorded_rate = rentals_in_cell / hours_in_cell
         self.returns = np.stack([history.returns[hours].sum(axis=0) for hours in by_cell]) / hours_in_cell
 
