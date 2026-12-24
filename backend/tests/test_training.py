@@ -67,7 +67,8 @@ class TestTrainingRun:
         assert charts['references']['bikes_moved'] == 0
     
     def test_live_metrics(self, trained):
-        """Progress only grows, finished episodes are counted and every algorithm reports its loss."""
+        """Progress only grows, finished episodes are counted and every algorithm reports its loss, also when the whole
+        training takes less than a second."""
         approach, _, _, messages = trained
         progress = [message['progress'] for message in messages if 'progress' in message]
         live_metrics = [message['metrics'] for message in messages if 'metrics' in message]
@@ -78,8 +79,7 @@ class TestTrainingRun:
         # An episode has 96 steps
         assert all(metrics['episodes'] == metrics['timestep'] // simulations // 96 * simulations
                    for metrics in live_metrics)
-        if approach == 'a2c':  # updates its policy all the time, so the loss is known early
-            assert isinstance(live_metrics[-1]['loss'], float)
+        assert live_metrics[-1]['timestep'] == 2048 and isinstance(live_metrics[-1]['loss'], float)
     
     def test_charts_are_sent_during_the_training(self, trained):
         """Every evaluation reaches the interface at once, not only with the final results."""
