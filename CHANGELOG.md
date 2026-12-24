@@ -2,7 +2,7 @@
 
 Version 1.0.0 is the one described in the [SoftwareX article](https://doi.org/10.1016/j.softx.2025.102387) and stays available as the [v1.0.0 release](https://github.com/betanddontcare/iREbikeLANCE/releases/tag/v1.0.0).
 
-## 2.0.0 - unreleased
+## 2.0.0 - 2026-12-24
 
 A new simulator next to the learning environment from the article, which stays available as the “Article mode”.
 

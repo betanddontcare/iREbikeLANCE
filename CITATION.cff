@@ -2,6 +2,8 @@ cff-version: 1.2.0
 message: "Please cite the article and give the version of the software, because the results depend on it."
 title: iREbikeLANCE
 type: software
+version: 2.0.0
+date-released: 2026-12-24
 license: MIT
 repository-code: "https://github.com/betanddontcare/iREbikeLANCE"
 authors:

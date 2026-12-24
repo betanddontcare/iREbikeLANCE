@@ -5,7 +5,7 @@ Configuration and constants for bike sharing RL application.
 import os
 
 # Saved with every training: the results of different versions should not be compared (see CHANGELOG.md)
-VERSION = '2.0.0-dev'
+VERSION = '2.0.0'
 
 # Optimal reward weights from research paper (Table 5)
 OPTIMAL_REWARD_WEIGHTS = {
