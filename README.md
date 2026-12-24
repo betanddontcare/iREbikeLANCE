@@ -59,18 +59,20 @@ Test on 16-22 November 2023, days that were not used in the training (15 May - 1
 | Baseline (Random) | 61.7 ± 0.5 | -52.1 ± 0.7 | 157 ± 5 | 54 ± 1 | 5.2 ± 0.1 |
 | Simple Rule | 72.6 | -29.1 | 105 | 49 | 4.3 |
 | Simple Rule + Forecast | 74.0 | -26.9 | 129 | 61 | 4.4 |
-| Agent: Article, 100,000 steps | 63.4 ± 0.5 | -48.1 ± 0.9 | 35 ± 4 | 15 ± 3 | 5.3 ± 1.0 |
-| Agent: Candidate stations, 500,000 steps | 72.8 ± 0.2 | -28.7 ± 0.7 | 91 ± 3 | 48 ± 2 | 4.3 ± 0.1 |
+| Agent: Article, 100,000 steps | 64.3 ± 0.2 | -46.3 ± 0.5 | 26 ± 5 | 12 ± 1 | 4.8 ± 1.0 |
+| Agent: Candidate stations, 500,000 steps | 72.5 ± 0.3 | -29.6 ± 0.8 | 86 ± 4 | 46 ± 3 | 4.3 |
 
 *   The agent that chooses among candidate stations reaches the level of the simple rule and moves fewer bikes. It does not beat the rule that also uses the demand forecast.
 *   The agent that chooses among all pairs of stations does better than random decisions, but not better than leaving the bikes alone. This is the starting point for your own experiments.
 
-To repeat the test (about half an hour on two processor cores; the numbers may differ slightly on another computer):
+To repeat the test (about half an hour on two processor cores):
 
 ```bash
 cd backend
 python benchmark.py --seeds 42 1 2 3
 ```
+
+The agents may differ by about one percentage point on another computer, even with the same seeds, because the number of processor threads changes the rounding of the calculations.
 
 ### Published earlier
 
