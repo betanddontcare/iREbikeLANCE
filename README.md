@@ -70,7 +70,8 @@ Based on extensive simulations using historical data from Warsaw's BSS:
 ### Prerequisites
 
 *   Node.js and npm (for frontend)
-*   Python 3.9+ and pip (for backend)
+*   Python 3.10 - 3.13 and pip (for backend)
+*   About 3 GB of free memory for training with the default settings
 *   Git
 
 ### Installation
@@ -91,7 +92,11 @@ Based on extensive simulations using historical data from Warsaw's BSS:
     # macOS/Linux:
     # source venv/bin/activate
     pip install -r requirements.txt
-    # Ensure your data files (trips.json, stations.json, etc.) are in the backend/data directory as per config.py
+    ```
+
+    Unpack the data, still in the `backend` directory (about 1.3 GB, it can take a few minutes):
+    ```bash
+    python -c "import glob, os, zipfile; [zipfile.ZipFile(z).extractall(os.path.dirname(z)) for z in glob.glob('data/*.zip') + glob.glob('data/snapshots_json_data/*.zip')]"
     ```
 
 3.  **Frontend Setup:**
@@ -108,7 +113,7 @@ Based on extensive simulations using historical data from Warsaw's BSS:
     # Ensure your virtual environment is activated
     python app.py
     ```
-    The backend API will typically be available at `http://localhost:5000`.
+    The backend API will be available at `http://localhost:5000`, only from this computer (to change it, see `API_CONFIG` in `config.py`).
 
 2.  **Start the Frontend Development Server:**
     Navigate to the `frontend` directory and run:
@@ -124,10 +129,10 @@ Based on extensive simulations using historical data from Warsaw's BSS:
 1.  **Explore Data:** Use the map and date/time pickers on the main screen to visualize historical station states and weather conditions.
 2.  **Configure Reward Weights:** Navigate to the "Reward Function Configuration" section in the sidebar. Adjust the weights for each component to guide the agent's learning. Reset to research-backed optimal weights if needed.
 3.  **Set Training Parameters:** In the "Training Configuration" section, define parameters like the number of stations, training steps, bikes/users limit, device, and training/testing date ranges.
-4.  **Start Training:** Click the "Start Training with Custom Rewards" button.
+4.  **Start Training:** Click the "Start Training with Custom Rewards" button. Each training episode is one day drawn at random from the training period (both dates included).
 5.  **Monitor Progress:** Observe the training progress bar, live console logs, and real-time metrics (timestep, episodes, average reward, loss, elapsed time). Training charts will populate as data becomes available.
 6.  **Analyze Results:** Once training is complete, the "Training Results" section will display key performance indicators like final success rate, average reward, total relocations, and training time. Detailed training charts provide insights into the learning process.
-7.  **Compare Models:** Click "Compare vs Baseline" to evaluate your trained model against a non-learning baseline agent using the same test data and parameters.
+7.  **Compare Models:** Click "Compare vs Baseline" to evaluate your trained model against a non-learning baseline agent on every day of the testing period, with the stations and reward weights used in the training.
 8.  **Download Model:** If satisfied with the training, download the `*.zip` file containing the trained RL model.
 9.  **API Documentation:** [API Documentation](./API_DOCUMENTATION.md)
 
