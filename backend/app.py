@@ -33,10 +33,12 @@ from approaches import resolve_approach
 from evaluation import compare_with_references
 from runs import MODEL_FILE, find_run, list_runs, pack_run, save_test
 from training import train_with_distance_awareness_with_debug
+from simulator.api import blueprint as simulator_api
 
 # Initialize Flask app
 app = Flask(__name__)
 CORS(app, origins=CORS_ORIGINS, expose_headers=['Content-Disposition'])
+app.register_blueprint(simulator_api)
 
 # Setup logging
 setup_logging()

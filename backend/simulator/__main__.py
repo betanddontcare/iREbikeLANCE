@@ -1,17 +1,22 @@
 """
-Scenarios from the command line:
+The simulator from the command line:
 
     python -m simulator example > scenario.json                 a scenario to start from
     python -m simulator run scenario.json                       results with 95% confidence intervals
     python -m simulator compare one.json two.json               differences to the first scenario
     python -m simulator sweep scenario.json fleet.trucks 0 2 4  one setting with several values
+    python -m simulator run scenario.json --report results.zip  also a report with tables and maps
+    python -m simulator train settings.json --name "My agent"   train an agent
+    python -m simulator agents                                  list trained agents
 """
 
 import argparse
 import json
+import logging
 import sys
 
 from simulator.dataset import Dataset
+from simulator.report import pack_report
 from simulator.scenario import Laboratory, Scenario, sweep
 from simulator.warsaw import WARSAW_FILE
 
@@ -74,35 +79,87 @@ def number_or_text(text):
     return text
 
 
+def add_scenario_commands(commands):
+    commands.add_parser('example', help='print a scenario to start from')
+    running = commands.add_parser('run', help='simulate one scenario')
+    running.add_argument('scenario')
+    comparing = commands.add_parser('compare', help='simulate several scenarios')
+    comparing.add_argument('scenarios', nargs='+')
+    sweeping = commands.add_parser('sweep', help='try several values of one setting')
+    sweeping.add_argument('scenario')
+    sweeping.add_argument('setting', help='for example fleet.trucks or bikes_scale')
+    sweeping.add_argument('values', nargs='+', type=number_or_text)
+    for parser in (running, comparing, sweeping):
+        parser.add_argument('--report', metavar='FILE.zip', help='also save a report with tables and maps')
+
+
+def add_agent_commands(commands):
+    training = commands.add_parser('train', help='train an agent')
+    training.add_argument('settings', nargs='?', help='JSON file with settings, also agent.json of another agent')
+    training.add_argument('--name', help='name of the new agent')
+    commands.add_parser('agents', help='list trained agents')
+
+
+def simulate(options):
+    laboratory = Laboratory(Dataset.load(options.data))
+    if options.command == 'sweep':
+        answers = sweep(laboratory, read_scenario(options.scenario), options.setting, options.values, options.repeats)
+    else:
+        paths = options.scenarios if options.command == 'compare' else [options.scenario]
+        answers = laboratory.run_all([read_scenario(path) for path in paths], options.repeats)
+    records = laboratory.records_for([answer.scenario for answer in answers])
+    report(answers, records, steps=options.command == 'sweep')
+    if options.report:
+        with open(options.report, 'wb') as file:
+            file.write(pack_report(answers, options.repeats, records).getvalue())
+
+
+def train_agent(options):
+    from simulator import agents  # only when needed, because it takes a few seconds
+    settings = {}
+    if options.settings:
+        with open(options.settings, encoding='utf-8') as file:
+            settings = json.load(file)
+    training = agents.training_from_dict(settings.get('training', settings))
+    agent = agents.create(options.name or settings.get('name', 'Agent'), training)
+    logging.basicConfig(level=logging.INFO, format='%(asctime)s  %(message)s', datefmt='%H:%M:%S')
+    folder = agents.folder_of(agent)
+    if not agents.train_in_folder(folder, Dataset.load(options.data)):
+        raise ValueError(f"The training failed; see {folder}")
+    print(f"The agent is in {folder}. Use it in scenarios with: \"strategy\": \"agent\", \"agent\": \"{agent}\"")
+
+
+def list_agents():
+    from simulator import agents
+    rows = []
+    for agent in agents.list_agents():
+        training, last = agent['training'], agent['tests'][-1] if agent['tests'] else None
+        rows.append([
+            agent['id'], agent['name'], agent['status'], training['approach'], training['algorithm'],
+            f"{agent['steps']:,}", *(f"{last[name] * 100:.1f}" if last else '-' for name in ('agent', 'planner', 'rule'))
+        ])
+    print_table(['Agent', 'Name', 'Status', 'Approach', 'Algorithm', 'Decisions', 'Served in the test [%]', 'Planner [%]',
+                 'Simple rule [%]'], rows)
+
+
 def main(arguments=None):
     parser = argparse.ArgumentParser(prog='python -m simulator', description='Simulate a bike-sharing system.')
     parser.add_argument('--data', default=WARSAW_FILE, help='data set (default: Warsaw 2023)')
     parser.add_argument('--repeats', type=int, default=5, help='simulations of each scenario (default: 5)')
     commands = parser.add_subparsers(dest='command', required=True)
-    commands.add_parser('example', help='print a scenario to start from')
-    commands.add_parser('run', help='simulate one scenario').add_argument('scenario')
-    commands.add_parser('compare', help='simulate several scenarios').add_argument('scenarios', nargs='+')
-    sweeping = commands.add_parser('sweep', help='try several values of one setting')
-    sweeping.add_argument('scenario')
-    sweeping.add_argument('setting', help='for example fleet.trucks or bikes_scale')
-    sweeping.add_argument('values', nargs='+', type=number_or_text)
+    add_scenario_commands(commands)
+    add_agent_commands(commands)
     options = parser.parse_args(arguments)
 
-    if options.command == 'example':
-        print(json.dumps(Scenario(name='My scenario').to_dict(), indent=2))
-        return 0
     try:
-        laboratory = Laboratory(Dataset.load(options.data))
-        if options.command == 'run':
-            scenario = read_scenario(options.scenario)
-            report([laboratory.run(scenario, options.repeats)], laboratory.records(scenario.start, scenario.days))
-        elif options.command == 'compare':
-            report(laboratory.run_all([read_scenario(path) for path in options.scenarios], options.repeats))
+        if options.command == 'example':
+            print(json.dumps(Scenario(name='My scenario').to_dict(), indent=2))
+        elif options.command == 'train':
+            train_agent(options)
+        elif options.command == 'agents':
+            list_agents()
         else:
-            answers = sweep(
-                laboratory, read_scenario(options.scenario), options.setting, options.values, options.repeats
-            )
-            report(answers, steps=True)
+            simulate(options)
     except (ValueError, OSError) as error:
         print(f'Error: {error}', file=sys.stderr)
         return 1
