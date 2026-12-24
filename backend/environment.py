@@ -49,7 +49,8 @@ class BikeSharingEnv(gym.Env):
         station_hourly_patterns=None,
         reward_weights=None,
         distance_matrix=None,
-        station_info_json=None
+        station_info_json=None,
+        random_start=False
     ):
         super().__init__()
         self.debug = debug
@@ -116,6 +117,12 @@ class BikeSharingEnv(gym.Env):
         self.uid_to_index = {uid: i for i, uid in enumerate(self.station_uids)}
         self.index_to_uid = {i: uid for i, uid in enumerate(self.station_uids)}
 
+        # An episode is one day. Training (random_start=True) draws the day at random, so the agent
+        # learns from the whole date range and not only from its first day.
+        self.random_start = random_start
+        self.episode_starts = self._find_episode_starts()
+        self.expected_demand = self._calculate_expected_demand()
+
         # Default target state
         self.target_fraction = 0.5
         self.station_target = np.array([self.station_capacity[uid] * self.target_fraction
@@ -171,6 +178,56 @@ class BikeSharingEnv(gym.Env):
         self.bike_counts = None
         self.reset()
 
+    def _find_episode_starts(self):
+        """Steps where a full-day episode can start: midnights with known bike counts."""
+        starts = [
+            i for i, ts in enumerate(self.time_steps)
+            if ts.hour == 0 and ts.minute == 0
+            and i + self.max_episode_length < self.total_steps
+            and self.grouped_bike_counts.get(ts)
+        ]
+        return starts or [0]
+
+    def _calculate_expected_demand(self):
+        """Expected net inflow (arrivals - departures) of each station, scaled to [-1, 1].
+
+        One array per day type and hour, from the historical patterns. Negative: the station is about
+        to lose bikes; positive: it is about to fill up.
+        """
+        expected_demand = {}
+        if not self.station_hourly_patterns:
+            return expected_demand
+
+        for day_type in ('weekday', 'weekend'):
+            for hour in range(24):
+                net_inflow = np.zeros(self.num_stations, dtype=np.float32)
+                for i, uid in enumerate(self.station_uids):
+                    pattern = self.station_hourly_patterns.get(uid, {}).get(day_type, {}).get(hour)
+                    if pattern:
+                        net_inflow[i] = pattern['inflow'] - pattern['outflow']
+                peak = np.abs(net_inflow).max()
+                expected_demand[(day_type, hour)] = net_inflow / peak if peak > 0 else net_inflow
+
+        return expected_demand
+
+    def _is_proactive_move(self, from_station, to_station, fill, target_fill):
+        """Check if a move anticipates demand.
+
+        It does when it feeds a station that is below its target and about to lose bikes, or relieves
+        a station that is above its target and about to receive more.
+        """
+        if self.current_step >= self.total_steps:
+            return False
+
+        ts = self.time_steps[self.current_step]
+        demand = self.expected_demand.get(('weekend' if ts.weekday() >= 5 else 'weekday', ts.hour))
+        if demand is None:
+            return False
+
+        feeds = demand[to_station] < -0.1 and fill[to_station] < target_fill[to_station]
+        relieves = demand[from_station] > 0.1 and fill[from_station] > target_fill[from_station]
+        return bool(feeds or relieves)
+
     def _update_targets_by_time(self, hour, is_weekend):
         """Update target bike counts based on time of day and day type."""
         if is_weekend:
@@ -196,12 +253,22 @@ class BikeSharingEnv(gym.Env):
             self.station_target[i] = self.station_caps[i] * base_fraction
 
     def reset(self, seed=None, options=None):
-        """Reset environment to initial state."""
-        if seed is not None:
-            np.random.seed(seed)
-            
-        self.current_step = 0
-        self.episode_start_step = 0
+        """Reset environment to the start of an episode.
+
+        options={'start_step': i} chooses the start; otherwise it is a random day (random_start)
+        or the first day of the data.
+        """
+        super().reset(seed=seed)
+
+        if options and 'start_step' in options:
+            start_step = int(options['start_step'])
+        elif self.random_start:
+            start_step = self.episode_starts[self.np_random.integers(len(self.episode_starts))]
+        else:
+            start_step = self.episode_starts[0]
+
+        self.current_step = start_step
+        self.episode_start_step = start_step
         self.completed_trips = 0
         self.failed_trips = 0
         self.moved_bikes_history = {}
@@ -313,11 +380,19 @@ class BikeSharingEnv(gym.Env):
         reward += self.reward_weights['empty_station_penalty'] * empty_ratio
         reward += self.reward_weights['full_station_penalty'] * full_ratio
 
-        # Cost of moving bikes
         if bikes_moved > 0:
+            # Cost of moving bikes: per bike, and per bike and kilometer
             distance = self.distance_matrix[from_station, to_station]
-            distance_cost = abs(self.reward_weights['distance_cost_factor']) * distance * bikes_moved
-            reward += self.reward_weights['distance_cost_factor'] * distance_cost
+            reward += self.reward_weights['move_cost_coef'] * bikes_moved
+            reward += self.reward_weights['distance_cost_factor'] * distance * bikes_moved
+
+            # Bonus for diverse routes: it stops when the same route keeps being repeated
+            if self.moved_bikes_history[station_pair] <= bikes_moved * 2:
+                reward += self.reward_weights['diversity_bonus']
+
+            # Bonus for anticipating demand
+            if self._is_proactive_move(from_station, to_station, normalized_bike_counts, normalized_targets):
+                reward += self.reward_weights['proactive_bonus'] * bikes_moved
 
         # Reward successful trips
         if trips_completed > 0:
@@ -363,8 +438,8 @@ class BikeSharingEnv(gym.Env):
         normalized_counts = self.bike_counts / self.station_caps
         obs_list.extend(normalized_counts)
 
-        # 3. Current step normalized
-        obs_list.append(float(self.current_step) / self.max_episode_length)
+        # 3. Current step of the episode, normalized
+        obs_list.append(float(self.current_step - self.episode_start_step) / self.max_episode_length)
 
         # 4. Weather and time features (simplified)
         if self.current_step < len(self.time_steps):

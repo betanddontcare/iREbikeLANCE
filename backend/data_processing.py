@@ -3,28 +3,50 @@ Data loading and processing utilities for bike sharing RL application.
 """
 
 import os
+import sys
 import json
 import pandas as pd
 import numpy as np
 import logging
 from datetime import datetime
-from config import WEATHER_MAPPING
+from config import WEATHER_COLUMNS, WEATHER_MAPPING
 from utils import get_data_file_path
 
 logger = logging.getLogger(__name__)
 
 def load_station_ids_from_bikes_file(json_bike_counts_path):
-    """Extract station IDs from the bike counts file."""
+    """Extract station IDs from the first snapshot in the bike counts file."""
     if not os.path.exists(json_bike_counts_path):
         raise FileNotFoundError(f"File not found: {json_bike_counts_path}")
     
+    # The file is over 400 MB, so read and decode only as much as the first snapshot needs
+    decoder = json.JSONDecoder()
+    text = ''
     with open(json_bike_counts_path, 'r', encoding='utf-8') as f:
-        bike_counts_data = json.load(f)
+        while chunk := f.read(65536):
+            text += chunk
+            snapshot_start = text.find('{', text.find('{') + 1)
+            if snapshot_start == -1:
+                continue
+            try:
+                stations_info, _ = decoder.raw_decode(text, snapshot_start)
+                return set(stations_info.keys())
+            except json.JSONDecodeError:
+                continue  # the snapshot goes on in the next chunk
     
-    first_timestamp = next(iter(bike_counts_data))
-    stations_info = bike_counts_data[first_timestamp]
-    station_ids = set(stations_info.keys())
-    return station_ids
+    raise ValueError(f"No bike counts found in {json_bike_counts_path}")
+
+def count_trips(json_trips_path, chunk_size=1 << 24):
+    """Count trips by scanning the file, because decoding it takes about 2 GB of memory."""
+    key = b'"departure_time"'
+    count = 0
+    tail = b''
+    with open(json_trips_path, 'rb') as f:
+        while chunk := f.read(chunk_size):
+            block = tail + chunk
+            count += block.count(key)
+            tail = block[-(len(key) - 1):]  # a key cut between two chunks is counted with the next one
+    return count
 
 def build_station_capacity_mapping(json_bike_counts_path, json_stations_info_path):
     """Create mapping between station IDs and their capacities."""
@@ -122,6 +144,30 @@ def normalize_station_attributes(station_attributes):
     
     return normalized_attributes
 
+def calculate_hourly_patterns(df_trips, station_uids):
+    """Count departures (outflow) and arrivals (inflow) per station, day type and hour."""
+    hour = df_trips['timestamp'].dt.hour.rename('hour')
+    day_type = pd.Series(
+        np.where(df_trips['timestamp'].dt.weekday < 5, 'weekday', 'weekend'), index=df_trips.index, name='day_type'
+    )
+    outflows = df_trips.groupby(['from_station', day_type, hour]).size().to_dict()
+    inflows = df_trips.groupby(['to_station', day_type, hour]).size().to_dict()
+    
+    patterns = {}
+    for station_id in station_uids:
+        patterns[station_id] = {'weekday': {}, 'weekend': {}}
+        for kind, hourly_data in patterns[station_id].items():
+            for h in range(24):
+                outflow = outflows.get((station_id, kind, h), 0)
+                inflow = inflows.get((station_id, kind, h), 0)
+                hourly_data[h] = {
+                    'outflow': outflow,
+                    'inflow': inflow,
+                    'ratio': outflow / (outflow + inflow) if outflow + inflow > 0 else 0.5
+                }
+    
+    return patterns
+
 def load_and_process_data_with_date_range(
     json_trips_path,
     json_bike_counts_path,
@@ -135,9 +181,14 @@ def load_and_process_data_with_date_range(
     start_date=None,
     end_date=None,
     max_bikes_users=None,
-    status_queue=None
+    status_queue=None,
+    station_uids=None
 ):
-    """Load and process data for bike sharing environment with specific date range."""
+    """Load and process data for bike sharing environment with specific date range.
+    
+    Both start_date and end_date belong to the range. The simulation uses the top_n_stations busiest
+    stations, or exactly station_uids when given (to test a model on the stations it was trained on).
+    """
     if not os.path.exists(json_trips_path):
         raise FileNotFoundError(f"Trip file does not exist: {json_trips_path}")
     if not os.path.exists(json_bike_counts_path):
@@ -147,7 +198,7 @@ def load_and_process_data_with_date_range(
     if status_queue:
         status_queue.put({
             'status': 'loading_trips',
-            'progress': 15,
+            'progress': 5,
             'message': 'Loading bike trips dataset...'
         })
     
@@ -163,7 +214,7 @@ def load_and_process_data_with_date_range(
         if status_queue:
             status_queue.put({
                 'status': 'filtering_bikes',
-                'progress': 22,
+                'progress': 8,
                 'message': f'Analyzing activity of {total_bikes_available} bikes...'
             })
         
@@ -185,7 +236,7 @@ def load_and_process_data_with_date_range(
             reduction_pct = (1 - total_trips_after/total_trips_before)*100
             status_queue.put({
                 'status': 'bikes_selected',
-                'progress': 30,
+                'progress': 10,
                 'message': f'Dataset filtered: {total_trips_after} trips from {len(selected_bike_ids)} bikes ({reduction_pct:.1f}% reduction)'
             })
         
@@ -194,190 +245,129 @@ def load_and_process_data_with_date_range(
         total_trips = sum(len(trips) for trips in trips_data.values())
         logger.info(f"Using all {total_bikes_available} bikes with {total_trips} total trips")
 
-    # Process trips: columns built in one pass, departure times parsed in a single vectorized call
-    # (same rows, order and values as parsing each trip separately, ~100x faster)
+    # Process trips: columns built in one pass, departure times parsed in a single vectorized call.
+    # Interned IDs share one string per station instead of keeping millions of copies in memory.
     all_trips = [trip for bike_trips in trips_data.values() for trip in bike_trips]
+    del trips_data
     df_trips = pd.DataFrame({
         'timestamp': pd.to_datetime([trip['departure_time'] for trip in all_trips]),
-        'from_station': [trip['from'] for trip in all_trips],
-        'to_station': [trip['to'] for trip in all_trips]
+        'from_station': [sys.intern(str(trip['from'])) for trip in all_trips],
+        'to_station': [sys.intern(str(trip['to'])) for trip in all_trips]
     })
     del all_trips
     logger.info(f"Processed {len(df_trips)} individual trips from selected bikes")
-    df_trips.sort_values('timestamp', inplace=True)
+    df_trips.sort_values('timestamp', kind='stable', ignore_index=True, inplace=True)
+    data_start, data_end = df_trips['timestamp'].min(), df_trips['timestamp'].max()
     
     if status_queue:
         status_queue.put({
             'status': 'processing_trips',
-            'progress': 40,
+            'progress': 12,
             'message': f'Processed {len(df_trips)} trips, identifying top stations...'
         })
-    
-    df_trips.reset_index(drop=True, inplace=True)
 
-    # Identify most popular stations
-    station_counts = df_trips['from_station'].value_counts() + df_trips['to_station'].value_counts()
-    top_stations = station_counts.head(top_n_stations).index.tolist()
+    # Identify most popular stations (trips starting there + trips ending there).
+    # The sum of both counts is ordered by station ID, so it has to be sorted by the number of trips.
+    if station_uids is None:
+        station_counts = df_trips['from_station'].value_counts().add(
+            df_trips['to_station'].value_counts(), fill_value=0
+        )
+        station_counts = station_counts.sort_index().sort_values(ascending=False, kind='stable')
+        top_stations = station_counts.head(top_n_stations).index.tolist()
+    else:
+        top_stations = list(station_uids)
     
     if status_queue:
         status_queue.put({
             'status': 'filtering_stations', 
-            'progress': 45,
+            'progress': 14,
             'message': f'Selected top {len(top_stations)} stations, filtering trips...'
         })
-    
-    logger.info(f"After filtering to top {top_n_stations} stations: {len(df_trips)} trips remaining")
 
     # Filter trips to only include top stations
     df_trips = df_trips[
         df_trips['from_station'].isin(top_stations) &
         df_trips['to_station'].isin(top_stations)
     ]
+    logger.info(f"After filtering to {len(top_stations)} stations: {len(df_trips)} trips remaining")
 
     logger.info(f"Loading bike counts data from {json_bike_counts_path}...")
     if status_queue:
         status_queue.put({
             'status': 'loading_bike_counts',
-            'progress': 50, 
+            'progress': 16, 
             'message': 'Loading historical bike availability data...'
         })
     
     with open(json_bike_counts_path, 'r', encoding='utf-8') as f:
         bike_counts_data = json.load(f)
-
-    # Process bike counts: build the long table column by column instead of one dict per record
-    # (same rows, order and values; avoids ~18.5 million temporary dicts for the full season)
-    records_per_snapshot = [len(stations_dict) for stations_dict in bike_counts_data.values()]
-    df_bike = pd.DataFrame({
-        'timestamp': np.repeat(pd.to_datetime(list(bike_counts_data.keys())).values, records_per_snapshot),
-        'station_uid': [uid for stations_dict in bike_counts_data.values() for uid in stations_dict.keys()],
-        'available_bikes': [val for stations_dict in bike_counts_data.values() for val in stations_dict.values()]
-    })
-    df_bike.sort_values('timestamp', inplace=True)
     
-    if status_queue:
-        status_queue.put({
-            'status': 'processing_bike_counts',
-            'progress': 55,
-            'message': f'Processed {len(df_bike)} bike count records, creating time bins...'
-        })
-    
-    df_bike.reset_index(drop=True, inplace=True)
+    # Snapshots in time order (the file does not keep them sorted)
+    snapshots = sorted(
+        zip(pd.to_datetime(list(bike_counts_data.keys())), bike_counts_data.values()),
+        key=lambda snapshot: snapshot[0]
+    )
+    del bike_counts_data
 
-    # Determine date range for simulation
+    # Determine date range for simulation: start_ts belongs to it, end_ts is the first moment after it
+    time_step = pd.Timedelta(minutes=time_step_minutes)
     if start_date and end_date:
         start_ts = pd.to_datetime(start_date)
-        end_ts = pd.to_datetime(end_date)
-        logger.info(f"Using specified date range: {start_ts.strftime('%Y-%m-%d')} to {end_ts.strftime('%Y-%m-%d')}")
-
-        # Filter dataframes to the specified date range
-        df_trips = df_trips[(df_trips['timestamp'] >= start_ts) & (df_trips['timestamp'] <= end_ts)]
-        df_bike = df_bike[(df_bike['timestamp'] >= start_ts) & (df_bike['timestamp'] <= end_ts)]
+        end_ts = pd.to_datetime(end_date) + pd.Timedelta(days=1)
+        logger.info(f"Using specified date range: {start_date} to {end_date}")
     else:
-        start_ts = min(df_trips['timestamp'].min(), df_bike['timestamp'].min())
-        end_ts = max(df_trips['timestamp'].max(), df_bike['timestamp'].max())
+        start_ts = min(data_start, snapshots[0][0]).floor(time_step)
+        end_ts = max(data_end, snapshots[-1][0]).floor(time_step) + time_step
         logger.info(f"Using full date range: {start_ts} to {end_ts}")
 
-    # Create time bins
-    min_floor = start_ts.floor(f'{time_step_minutes}min')
-    max_ceil = end_ts.ceil(f'{time_step_minutes}min')
-    time_range = pd.date_range(min_floor, max_ceil, freq=f'{time_step_minutes}min')
+    df_trips = df_trips[(df_trips['timestamp'] >= start_ts) & (df_trips['timestamp'] < end_ts)]
+    if df_trips.empty:
+        raise ValueError(
+            f"No trips between {start_date} and {end_date} for the selected stations. "
+            f"The data covers {data_start:%Y-%m-%d} to {data_end:%Y-%m-%d}."
+        )
+
+    # Create time bins (the last one marks the end of the range)
+    time_range = pd.date_range(start_ts, end_ts, freq=time_step)
     
     if status_queue:
         status_queue.put({
             'status': 'creating_time_bins',
-            'progress': 60,
-            'message': f'Created {len(time_range)} time bins, grouping trip data...'
+            'progress': 20,
+            'message': f'Created {len(time_range)} time bins, grouping trips and bike counts...'
         })
     
     # Group trips by time step
     grouped_trips = {ts: [] for ts in time_range}
-    df_trips['time_step'] = df_trips['timestamp'].dt.floor(f'{time_step_minutes}min')
-    for _, row in df_trips.iterrows():
-        if row['time_step'] in grouped_trips:
-            grouped_trips[row['time_step']].append(row.to_dict())
+    for ts, from_station, to_station in zip(
+        df_trips['timestamp'].dt.floor(time_step), df_trips['from_station'], df_trips['to_station']
+    ):
+        grouped_trips[ts].append({'from_station': from_station, 'to_station': to_station})
     
-    if status_queue:
-        status_queue.put({
-            'status': 'grouping_data',
-            'progress': 70,
-            'message': 'Grouped trips by time intervals, processing bike counts...'
-        })
-    
-    # Group bike counts by time step
+    # Group bike counts of the selected stations by time step; the latest snapshot in a step wins
+    selected_stations = set(top_stations)
     grouped_bikes = {ts: {} for ts in time_range}
-    df_bike['time_step'] = df_bike['timestamp'].dt.floor(f'{time_step_minutes}min')
-    for _, row in df_bike.iterrows():
-        if row['time_step'] in grouped_bikes:
-            grouped_bikes[row['time_step']][row['station_uid']] = row['available_bikes']
+    for snapshot_time, counts in snapshots:
+        if start_ts <= snapshot_time < end_ts:
+            grouped_bikes[snapshot_time.floor(time_step)].update(
+                (uid, bikes) for uid, bikes in counts.items() if uid in selected_stations
+            )
+    del snapshots
 
-    station_uids = sorted(list(set(top_stations)))
+    station_uids = sorted(selected_stations)
     logger.info(f"Number of unique stations: {len(station_uids)}")
 
     # Calculate trip patterns for each station by hour
-    station_hourly_patterns = {}
     logger.info("Analyzing hourly trip patterns...")
     
     if status_queue:
         status_queue.put({
             'status': 'analyzing_patterns',
-            'progress': 80,
+            'progress': 24,
             'message': f'Analyzing hourly trip patterns for {len(station_uids)} stations...'
         })
     
-    df_trips['weekday'] = df_trips['timestamp'].dt.weekday < 5
-
-    for station_id in station_uids:
-        weekday_data = {}
-        weekend_data = {}
-
-        for hour in range(24):
-            # Weekday patterns
-            weekday_trips_from = df_trips[(df_trips['from_station'] == station_id) &
-                                       (df_trips['timestamp'].dt.hour == hour) &
-                                       (df_trips['weekday'] == True)]
-            weekday_trips_to = df_trips[(df_trips['to_station'] == station_id) &
-                                     (df_trips['timestamp'].dt.hour == hour) &
-                                     (df_trips['weekday'] == True)]
-
-            weekday_outflow = len(weekday_trips_from)
-            weekday_inflow = len(weekday_trips_to)
-            weekday_ratio = 0.5
-
-            if weekday_outflow + weekday_inflow > 0:
-                weekday_ratio = weekday_outflow / (weekday_outflow + weekday_inflow)
-
-            weekday_data[hour] = {
-                'outflow': weekday_outflow,
-                'inflow': weekday_inflow,
-                'ratio': weekday_ratio
-            }
-
-            # Weekend patterns
-            weekend_trips_from = df_trips[(df_trips['from_station'] == station_id) &
-                                       (df_trips['timestamp'].dt.hour == hour) &
-                                       (df_trips['weekday'] == False)]
-            weekend_trips_to = df_trips[(df_trips['to_station'] == station_id) &
-                                     (df_trips['timestamp'].dt.hour == hour) &
-                                     (df_trips['weekday'] == False)]
-
-            weekend_outflow = len(weekend_trips_from)
-            weekend_inflow = len(weekend_trips_to)
-            weekend_ratio = 0.5
-
-            if weekend_outflow + weekend_inflow > 0:
-                weekend_ratio = weekend_outflow / (weekend_outflow + weekend_inflow)
-
-            weekend_data[hour] = {
-                'outflow': weekend_outflow,
-                'inflow': weekend_inflow,
-                'ratio': weekend_ratio
-            }
-
-        station_hourly_patterns[station_id] = {
-            'weekday': weekday_data,
-            'weekend': weekend_data
-        }
+    station_hourly_patterns = calculate_hourly_patterns(df_trips, station_uids)
 
     # Load station attributes if path provided
     if station_attributes_path and os.path.exists(station_attributes_path):
@@ -390,7 +380,7 @@ def load_and_process_data_with_date_range(
     total_trips = sum(len(trips) for trips in grouped_trips.values())
     logger.info(f"Total trips in selected date range: {total_trips}")
 
-    days_in_range = (end_ts - start_ts).days + 1
+    days_in_range = max(1, (end_ts - start_ts).days)
     avg_trips_per_day = total_trips / days_in_range
     logger.info(f"Average trips per day: {avg_trips_per_day:.1f}")
 
@@ -399,25 +389,14 @@ def load_and_process_data_with_date_range(
             station_hourly_patterns)
 
 def load_weather_data(weather_csv_path):
-    """Load and process weather data from CSV file."""
-    if not os.path.exists(weather_csv_path):
-        logger.warning(f"Weather data file not found: {weather_csv_path}")
-        return pd.DataFrame()
+    """Load weather.csv and combine its grid points into one city-wide record per hour."""
+    grid = pd.read_csv(weather_csv_path, header=None, names=WEATHER_COLUMNS, parse_dates=['timestamp'])
+    hourly = grid.groupby('timestamp')
     
-    try:
-        weather_df = pd.read_csv(weather_csv_path)
-        
-        if 'timestamp' in weather_df.columns:
-            weather_df['timestamp'] = pd.to_datetime(weather_df['timestamp'])
-        
-        if 'condition' in weather_df.columns:
-            weather_df['category'] = weather_df['condition'].astype(str).map(
-                lambda x: WEATHER_MAPPING.get(x, 5)
-            )
-        
-        logger.info(f"Loaded {len(weather_df)} weather records")
-        return weather_df
-        
-    except Exception as e:
-        logger.error(f"Error loading weather data: {e}")
-        return pd.DataFrame()
+    weather_df = hourly[['temperature', 'precipitation', 'wind_speed']].mean()
+    # The condition reported by most points of the grid
+    weather_df['condition'] = hourly['condition'].agg(lambda conditions: conditions.mode().iloc[0])
+    weather_df['category'] = weather_df['condition'].map(lambda x: WEATHER_MAPPING.get(x, 5))
+    
+    logger.info(f"Loaded weather for {len(weather_df)} hours")
+    return weather_df.reset_index()

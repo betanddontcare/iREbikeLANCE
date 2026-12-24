@@ -70,3 +70,47 @@ def sample_station_info_data():
             }
         ]
     }
+
+def write_small_dataset(directory):
+    """Write data files for four stations and three days (15-17 May 2023), in the format of the real ones.
+
+    The busiest stations have the highest IDs: 900 and 800, then 200, then 100.
+    """
+    stations = {'100': 10, '200': 12, '800': 14, '900': 16}  # ID -> capacity
+    days = ['2023-05-15', '2023-05-16', '2023-05-17']
+    
+    trips = {'bike1': [], 'bike2': []}
+    for day in days:
+        for hour in range(24):
+            trips['bike1'].append({'from': '900', 'to': '800', 'departure_time': f'{day}T{hour:02d}:20:00'})
+            trips['bike1'].append({'from': '800', 'to': '900', 'departure_time': f'{day}T{hour:02d}:40:00'})
+        trips['bike2'].append({'from': '200', 'to': '900', 'departure_time': f'{day}T08:20:00'})
+        trips['bike2'].append({'from': '900', 'to': '200', 'departure_time': f'{day}T17:20:00'})
+        trips['bike2'].append({'from': '100', 'to': '200', 'departure_time': f'{day}T12:20:00'})
+    
+    bike_counts = {
+        f'{day} {hour:02d}:{minute:02d}:00': {uid: 5 + i for i, uid in enumerate(stations)}
+        for day in days for hour in range(24) for minute in (2, 17, 32, 47)
+    }
+    
+    files = {
+        'trips.json': trips,
+        'stations.json': bike_counts,
+        'output_1.json': {'stations_data': [
+            {'uid': uid, 'availabilityStatus': {'bikeRacks': racks}, 'geoCoords': {'lat': 52.2 + i / 100, 'lng': 21.0}}
+            for i, (uid, racks) in enumerate(stations.items())
+        ]},
+        'attributes.geojson': {'features': [
+            {'properties': {'uid': int(uid), 'lat': 52.2, 'lon': 21.0, 'd_city_cen': 1000.0 * i, 'pop_2023': 100.0}}
+            for i, uid in enumerate(stations)
+        ]}
+    }
+    for name, content in files.items():
+        (directory / name).write_text(json.dumps(content), encoding='utf-8')
+    
+    return {name.split('.')[0]: str(directory / name) for name in files}
+
+@pytest.fixture
+def small_dataset(tmp_path):
+    """Paths of the small data files, by name."""
+    return write_small_dataset(tmp_path)

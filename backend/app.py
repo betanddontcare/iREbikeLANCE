@@ -8,14 +8,12 @@ import json
 import time
 import threading
 import multiprocessing
-import traceback
 import functools
 import tempfile
 import logging
 from datetime import datetime, timedelta
-from queue import Queue, Empty
+from queue import Empty
 
-import numpy as np
 import pandas as pd
 from flask import Flask, request, jsonify, send_file
 from flask_cors import CORS
@@ -24,27 +22,25 @@ from flask_cors import CORS
 from config import (
     OPTIMAL_REWARD_WEIGHTS, TRAINING_CONFIG, DATA_DIR, 
     SNAPSHOTS_JSON_SUBDIR, TRAINED_MODELS_SUBDIR, REQUIRED_FILES,
-    API_CONFIG, WEATHER_MAPPING
+    API_CONFIG, CORS_ORIGINS, LOGGING_CONFIG
 )
 from utils import (
     setup_logging, get_data_file_path, find_closest_timestamp,
-    validate_date_range, convert_max_bikes_param, 
-    calculate_performance_category, get_performance_recommendations
+    validate_date_range, convert_max_bikes_param, build_distance_matrix
 )
 from data_processing import (
-    load_station_ids_from_bikes_file, build_station_capacity_mapping,
-    load_station_attributes_extended, normalize_station_attributes,
-    load_and_process_data_with_date_range
+    build_station_capacity_mapping, count_trips,
+    load_and_process_data_with_date_range, load_weather_data
 )
 from training import (
     train_with_distance_awareness_with_debug, compare_models_baseline_vs_user,
-    evaluate_baseline_model, evaluate_trained_model
+    load_training_setup
 )
 from environment import BikeSharingEnv
 
 # Initialize Flask app
 app = Flask(__name__)
-CORS(app)
+CORS(app, origins=CORS_ORIGINS, expose_headers=['Content-Disposition'])
 
 # Setup logging
 setup_logging()
@@ -57,21 +53,27 @@ logger.info(f"Data directory: {DATA_DIR}")
 # Global state variables
 training_state = {
     'is_training': False,
+    'status': 'idle',  # idle, training, completed, failed or cancelled
+    'error': None,
     'progress': 0,
     'results': None,
     'log_messages': [],
-    'cancel_requested': False,
     'metrics': {},
     'training_metrics': {}
 }
 
 real_data = {
-    'stations': {}, 'weather': pd.DataFrame(), 'trips': {}, 'bike_racks': {},
+    'stations': {}, 'weather': pd.DataFrame(), 'trips_count': 0, 'bike_racks': {},
     'available_snapshot_timestamps': [], 'loaded_attributes': False,
     'loading_in_progress': False, 'load_errors': []
 }
 
-training_queue = multiprocessing.Queue()
+# Training runs in a fresh process, never in a copy of this multi-threaded server
+mp_context = multiprocessing.get_context('spawn')
+
+# The current training run; training_lock guards it together with training_state
+current_job = None
+training_lock = threading.Lock()
 
 def check_static_data_loaded(func):
     """Decorator to check if static data is loaded before processing requests."""
@@ -95,6 +97,15 @@ def _load_static_data_blocking():
     global real_data
     logger.info("Starting to load static real data from files...")
     real_data['load_errors'] = []
+    
+    # The repository keeps the data packed, so on a fresh copy these files are missing
+    data_files = ['bikeRacks.json'] + [filename for filename, _ in REQUIRED_FILES.values()]
+    missing_files = [filename for filename in data_files if not os.path.exists(get_data_file_path(filename))]
+    if missing_files:
+        error_msg = (f"Missing data files: {', '.join(missing_files)}. Unpack the archives in backend/data "
+                     f"(see README.md) and restart the backend.")
+        logger.error(error_msg)
+        real_data['load_errors'].append(error_msg)
 
     # Load bikeRacks (station capacities)
     bike_racks_path = get_data_file_path('bikeRacks.json')
@@ -200,36 +211,20 @@ def _load_static_data_blocking():
     weather_path = get_data_file_path('weather.csv')
     if os.path.exists(weather_path):
         try:
-            real_data['weather'] = pd.read_csv(weather_path)
-            
-            if 'timestamp' in real_data['weather'].columns:
-                 real_data['weather']['timestamp'] = pd.to_datetime(real_data['weather']['timestamp'])
-            
-            if 'condition' in real_data['weather'].columns:
-                real_data['weather']['category'] = real_data['weather']['condition'].astype(str).map(
-                    lambda x: WEATHER_MAPPING.get(x, 5)
-                )
-            logger.info(f"Loaded {len(real_data['weather'])} weather records")
+            real_data['weather'] = load_weather_data(weather_path)
         except Exception as e:
             error_msg = f"Error loading weather data: {e}"
             logger.error(error_msg)
             real_data['load_errors'].append(error_msg)
 
-    # Load trip data
+    # Count trips. The server only reports their number; the training process loads them itself
     trips_path = get_data_file_path('trips.json')
     if os.path.exists(trips_path):
         try:
-            with open(trips_path, 'r', encoding='utf-8') as f:
-                real_data['trips'] = json.load(f)
-            if isinstance(real_data['trips'], dict):
-                total_trips_count = sum(len(trips_list) for trips_list in real_data['trips'].values() 
-                                      if isinstance(trips_list, list))
-                logger.info(f"Loaded {len(real_data['trips'])} users with {total_trips_count} total trips")
-            else:
-                logger.warning("Trips data is not in the expected dictionary format.")
-                real_data['trips'] = {}
+            real_data['trips_count'] = count_trips(trips_path)
+            logger.info(f"Found {real_data['trips_count']} trips")
         except Exception as e:
-            error_msg = f"Error loading trip data: {e}"
+            error_msg = f"Error reading trip data: {e}"
             logger.error(error_msg)
             real_data['load_errors'].append(error_msg)
 
@@ -249,9 +244,15 @@ def _load_static_data_blocking():
                     logger.warning(f"Could not parse timestamp from snapshot filename: '{filename}'")
         real_data['available_snapshot_timestamps'].sort()
         logger.info(f"Found {len(real_data['available_snapshot_timestamps'])} snapshot files")
+    
+    if not real_data['available_snapshot_timestamps']:
+        error_msg = (f"No station snapshots found. Unpack the archive in backend/data/{SNAPSHOTS_JSON_SUBDIR} "
+                     f"(see README.md) and restart the backend.")
+        logger.error(error_msg)
+        real_data['load_errors'].append(error_msg)
 
-    # Check if key data has been loaded
-    if real_data['stations'] or not real_data['load_errors']:
+    # Without stations or their snapshots there is nothing to show or to train on
+    if real_data['stations'] and real_data['available_snapshot_timestamps']:
         real_data['loaded_attributes'] = True
         logger.info("Static real data considered loaded.")
     else:
@@ -271,7 +272,7 @@ def load_real_data_async():
     real_data['loaded_attributes'] = False
     real_data['stations'].clear()
     real_data['weather'] = pd.DataFrame()
-    real_data['trips'].clear()
+    real_data['trips_count'] = 0
     real_data['bike_racks'].clear()
     real_data['available_snapshot_timestamps'] = []
     real_data['load_errors'] = []
@@ -311,17 +312,12 @@ def run_rl_training_process(config_from_frontend, status_queue):
         if missing_files:
             msg = f"Missing required data files: {', '.join(missing_files)}"
             logger.error(f"[{process_name}] {msg}")
-            status_queue.put({
-                'status': 'error', 
-                'progress': 2, 
-                'message': msg, 
-                'error_details': msg
-            })
+            status_queue.put({'status': 'error', 'message': msg})
             return
 
         status_queue.put({
             'status': 'data_preparation', 
-            'progress': 5, 
+            'progress': 1, 
             'message': 'All required files found. Preparing custom reward weights...'
         })
 
@@ -377,36 +373,14 @@ def run_rl_training_process(config_from_frontend, status_queue):
         
         status_queue.put({
             'status': 'data_preparation', 
-            'progress': 10, 
+            'progress': 2, 
             'message': f'Calling training function with {training_params["n_stations"]} stations...'
         })
         
         # Call main training function
-        try:
-            logger.info(f"[{process_name}] Starting train_with_distance_awareness function...")
-            trained_model, metrics_from_trainer = train_with_distance_awareness_with_debug(**training_params)
-            logger.info(f"[{process_name}] Training function completed successfully")
-            
-        except Exception as training_error:
-            error_msg = f"Error in training function: {str(training_error)}"
-            logger.error(f"[{process_name}] {error_msg}", exc_info=True)
-            status_queue.put({
-                'status': 'error', 
-                'progress': 50, 
-                'message': error_msg, 
-                'error_details': traceback.format_exc()
-            })
-            return
-
-        # Check if training was cancelled
-        if training_state.get('cancel_requested', False):
-            logger.info(f"[{process_name}] Training was cancelled.")
-            status_queue.put({
-                'status': 'cancelled', 
-                'progress': training_state['progress'], 
-                'message': 'Training was cancelled by user.'
-            })
-            return
+        logger.info(f"[{process_name}] Starting train_with_distance_awareness function...")
+        trained_model, metrics_from_trainer = train_with_distance_awareness_with_debug(**training_params)
+        logger.info(f"[{process_name}] Training function completed successfully")
 
         # Process results
         training_duration = time.time() - training_start_time
@@ -442,12 +416,12 @@ def run_rl_training_process(config_from_frontend, status_queue):
             'num_eval_episodes': metrics_from_trainer.get('eval_episodes', "N/A"),
             # All values below come from the simulation; None when not measured (no placeholders)
             'success_rate_eval': metrics_from_trainer.get('success_rate_eval'),
-            # Success rate of the last periodic evaluation (shown as the primary metric in the UI)
+            # Success rate of the final model (shown as the primary metric in the UI)
             'success_rate': metrics_from_trainer.get('success_rate_eval'),
             'improvement': None,
             'avg_reloc_distance': None,
             'avg_station_utilization': None,
-            # Bikes relocated during the last evaluation episode
+            # Bikes relocated per evaluated day
             'total_relocations': metrics_from_trainer.get('avg_bikes_moved'),
             'raw_trainer_metrics': metrics_from_trainer,
             'reward_weights_used': custom_reward_weights,
@@ -465,71 +439,101 @@ def run_rl_training_process(config_from_frontend, status_queue):
 
     except Exception as e:
         logger.error(f"[{process_name}] CRITICAL EXCEPTION in training process: {e}", exc_info=True)
-        status_queue.put({
-            'status': 'error', 
-            'progress': training_state.get('progress', 10), 
-            'message': f'Training Failed: {str(e)}', 
-            'error_details': traceback.format_exc()
-        })
+        status_queue.put({'status': 'error', 'message': str(e) or type(e).__name__})
     finally:
         logger.info(f"[{process_name}] Training process execution finished.")
 
-def monitor_training_enhanced():
-    """Enhanced training monitor."""
-    global training_state
-    logger.info("Enhanced monitor thread started.")
+class TrainingJob:
+    """One training run with its own process and message queue, so that runs cannot mix."""
     
-    while training_state['is_training']:
-        if training_state.get('cancel_requested', False):
-            logger.info("Cancel request detected by monitor.")
-            training_state['is_training'] = False
-            training_state['log_messages'].append(f"[{datetime.now().strftime('%H:%M:%S')}] Training cancellation processed.")
-            break
-            
-        try:
-            if not training_queue.empty():
-                update = training_queue.get(timeout=0.1)
-                
-                training_state['progress'] = update.get('progress', training_state['progress'])
-                
-                if 'message' in update:
-                    msg = f"[{datetime.now().strftime('%H:%M:%S')}] {update['message']}"
-                    training_state['log_messages'].append(msg)
-                
-                if 'metrics' in update:
-                    training_state['metrics'] = update['metrics']
-                
-                status_val = update.get('status')
-                if status_val == 'completed':
-                    training_state['results'] = update.get('results', {})
-                    if 'results' in update and 'training_metrics' in update['results']:
-                        training_state['training_metrics'] = update['results']['training_metrics']
-                    training_state['is_training'] = False
-                    logger.info(f"Monitor: Training completed successfully.")
-                    
-                elif status_val == 'error':
-                    training_state['is_training'] = False
-                    er_msg = f"ERROR: {update.get('message', 'Unknown training error')}"
-                    training_state['log_messages'].append(er_msg)
-                    if 'error_details' in update:
-                        training_state['log_messages'].append(f"DETAILS: {update['error_details'][:500]}...")
-                    logger.error(f"Monitor: Training failed. {er_msg}")
+    def __init__(self, config):
+        self.queue = mp_context.Queue()
+        self.process = mp_context.Process(
+            target=run_rl_training_process, 
+            args=(config, self.queue),
+            name="RLTrainingProcess",
+            daemon=True
+        )
+    
+    def stop(self):
+        """Stop the training process right away."""
+        self.process.terminate()
+        self.process.join(timeout=5)
+        if self.process.is_alive():
+            self.process.kill()
 
-                elif status_val == 'cancelled':
-                    training_state['is_training'] = False
-                    training_state['log_messages'].append(f"[{datetime.now().strftime('%H:%M:%S')}] Training cancelled by process.")
-                    logger.info("Monitor: Training process confirmed cancellation.")
-        
+def log_training(message):
+    """Add a line to the training console."""
+    training_state['log_messages'].append(f"[{datetime.now().strftime('%H:%M:%S')}] {message}")
+
+def apply_training_update(update):
+    """Store one message from the training process in training_state."""
+    # Progress never goes back
+    training_state['progress'] = max(training_state['progress'], update.get('progress', 0))
+    
+    if 'metrics' in update:
+        training_state['metrics'] = update['metrics']
+    
+    if update['status'] == 'error':
+        training_state.update({'is_training': False, 'status': 'failed', 'error': update['message']})
+        log_training(f"ERROR: {update['message']}")
+        logger.error(f"Training failed: {update['message']}")
+        return
+    
+    if 'message' in update:
+        log_training(update['message'])
+    
+    if update['status'] == 'completed':
+        training_state.update({
+            'is_training': False,
+            'status': 'completed',
+            'results': update['results'],
+            'training_metrics': update['results'].get('training_metrics', {})
+        })
+        logger.info("Training completed successfully.")
+
+def monitor_training(job):
+    """Pass messages from the training process to training_state until the run ends."""
+    logger.info("Training monitor started.")
+    
+    while job is current_job:
+        # Checked before reading: whatever a finished process sent is already in the queue
+        process_ended = not job.process.is_alive()
+        try:
+            update = job.queue.get(timeout=0.5)
         except Empty:
-            pass
-        except Exception as e:
-            logger.error(f"Monitor thread exception: {e}", exc_info=True)
+            if not process_ended:
+                continue
+            update = {
+                'status': 'error',
+                'message': (f"The training process stopped unexpectedly (exit code {job.process.exitcode}). "
+                            f"If the computer ran out of memory, try fewer stations, fewer bikes "
+                            f"or a shorter training period. Details are in {LOGGING_CONFIG['log_file']}.")
+            }
+        
+        with training_lock:
+            if job is not current_job:
+                break  # cancelled in the meantime
+            apply_training_update(update)
             if not training_state['is_training']:
                 break
-        
-        time.sleep(0.5)
     
-    logger.info(f"Enhanced monitor finished. Final state: is_training={training_state['is_training']}")
+    job.process.join(timeout=30)
+    logger.info(f"Training monitor finished. Status: {training_state['status']}")
+
+def check_period(start_date, end_date):
+    """Return an error message if the period is invalid or the data does not cover any of it."""
+    valid, error_msg = validate_date_range(start_date, end_date)
+    if not valid:
+        return error_msg
+    
+    snapshots = real_data['available_snapshot_timestamps']
+    first_day, last_day = pd.Timestamp(snapshots[0]).normalize(), pd.Timestamp(snapshots[-1]).normalize()
+    if pd.Timestamp(end_date) < first_day or pd.Timestamp(start_date) > last_day:
+        return (f"There is no data for {start_date} to {end_date}. "
+                f"The data covers {first_day:%Y-%m-%d} to {last_day:%Y-%m-%d}.")
+    
+    return None
 
 # API Endpoints
 
@@ -554,7 +558,7 @@ def get_system_status():
             'data_summary': {
                 'stations': len(real_data.get('stations', {})),
                 'snapshots': len(real_data.get('available_snapshot_timestamps', [])),
-                'trips': len(real_data.get('trips', {})),
+                'trips': real_data['trips_count'],
                 'weather_records': len(real_data.get('weather', []))
             },
             'server_time': datetime.now().isoformat(),
@@ -578,7 +582,7 @@ def get_data_info():
             'loading_in_progress': real_data['loading_in_progress'],
             'load_errors': real_data.get('load_errors', []),
             'stations_count': len(real_data.get('stations', {})),
-            'trips_count': len(real_data.get('trips', {})),
+            'trips_count': real_data['trips_count'],
             'weather_records': len(real_data.get('weather', [])),
             'snapshots_available': len(real_data.get('available_snapshot_timestamps', [])),
             'optimal_config': {
@@ -669,22 +673,24 @@ def get_stations():
 @app.route('/api/weather', methods=['GET'])
 @check_static_data_loaded
 def get_weather():
-    """Get weather data."""
+    """Get hourly weather for the city; with ?timestamp= only the hour closest to it."""
     try:
-        if real_data['weather'].empty:
-            return jsonify([])
+        weather = real_data['weather']
+        timestamp = request.args.get('timestamp')
         
-        weather_list = []
-        for _, row in real_data['weather'].iterrows():
-            weather_list.append({
-                'timestamp': row.get('timestamp', '').strftime('%Y-%m-%d %H:%M:%S') if pd.notna(row.get('timestamp')) else '',
-                'temperature': float(row.get('temperature', 15.0)),
-                'condition': str(row.get('condition', 'Clear')),
-                'humidity': float(row.get('humidity', 50.0)),
-                'category': int(row.get('category', 0))
-            })
+        if timestamp and not weather.empty:
+            time_diffs = (weather['timestamp'] - pd.to_datetime(timestamp)).abs()
+            # The closest hour, or nothing at all when the data does not cover that time
+            weather = weather[(time_diffs == time_diffs.min()) & (time_diffs <= pd.Timedelta(hours=1))].head(1)
         
-        return jsonify(weather_list)
+        return jsonify([{
+            'timestamp': row.timestamp.strftime('%Y-%m-%d %H:%M:%S'),
+            'temperature': round(row.temperature, 1),
+            'condition': row.condition,
+            'precipitation': round(row.precipitation, 1),
+            'wind_speed': round(row.wind_speed, 1),
+            'category': int(row.category)
+        } for row in weather.itertuples()])
         
     except Exception as e:
         logger.error(f"Error getting weather data: {e}")
@@ -734,14 +740,7 @@ def get_optimal_config():
 @check_static_data_loaded
 def start_training():
     """Start RL model training with custom reward weights."""
-    global training_state
-    
-    if training_state['is_training']:
-        return jsonify({
-            'error': 'Training already in progress',
-            'current_progress': training_state['progress'],
-            'message': 'Please wait for current training to complete or cancel it first.'
-        }), 409
+    global current_job
     
     try:
         config = request.get_json()
@@ -775,21 +774,31 @@ def start_training():
         try:
             start_date = config['trainingDateRange']['start']
             end_date = config['trainingDateRange']['end']
-            valid, error_msg = validate_date_range(start_date, end_date)
-            
-            if not valid:
-                return jsonify({
-                    'error': 'Invalid training date range',
-                    'message': error_msg,
-                    'received_start': start_date,
-                    'received_end': end_date
-                }), 400
-                
-        except (KeyError, ValueError) as e:
+        except (KeyError, TypeError) as e:
             return jsonify({
                 'error': 'Invalid training date range format',
-                'message': 'Expected format: YYYY-MM-DD',
+                'message': 'Expected start and end dates in the format YYYY-MM-DD',
                 'details': str(e)
+            }), 400
+        
+        error_msg = check_period(start_date, end_date)
+        if error_msg:
+            return jsonify({
+                'error': 'Invalid training date range',
+                'message': error_msg,
+                'received_start': start_date,
+                'received_end': end_date
+            }), 400
+        
+        # Validate numbers here: the training process can only fail on them
+        try:
+            if int(config['numStations']) < 2 or int(config['steps']) < 1:
+                raise ValueError
+            int(config.get('seed', 42))
+        except (ValueError, TypeError):
+            return jsonify({
+                'error': 'Invalid training parameters',
+                'message': 'At least 2 stations and 1 training step are needed; the seed must be a whole number'
             }), 400
         
         # Validate reward weights
@@ -824,37 +833,34 @@ def start_training():
                 'message': 'All reward weights must be numeric values'
             }), 400
         
-        # Reset training state
-        training_state.update({
-            'is_training': True,
-            'progress': 0,
-            'results': None,
-            'log_messages': [f"[{datetime.now().strftime('%H:%M:%S')}] Training configured with custom reward weights"],
-            'cancel_requested': False,
-            'metrics': {},
-            'training_metrics': {}
-        })
-        
-        # Clear the queue
-        while not training_queue.empty():
-            try:
-                training_queue.get_nowait()
-            except:
-                break
-        
-        # Start training process
-        training_process = multiprocessing.Process(
-            target=run_rl_training_process, 
-            args=(config, training_queue),
-            name="RLTrainingProcess"
-        )
-        training_process.daemon = True
-        training_process.start()
+        with training_lock:
+            if training_state['is_training']:
+                return jsonify({
+                    'error': 'Training already in progress',
+                    'current_progress': training_state['progress'],
+                    'message': 'Please wait for current training to complete or cancel it first.'
+                }), 409
+            
+            # Start training process
+            job = TrainingJob(config)
+            job.process.start()
+            current_job = job
+            
+            # Reset training state
+            training_state.update({
+                'is_training': True,
+                'status': 'training',
+                'error': None,
+                'progress': 0,
+                'results': None,
+                'log_messages': [],
+                'metrics': {},
+                'training_metrics': {}
+            })
+            log_training("Training configured with custom reward weights")
         
         # Start monitoring thread
-        monitor_thread = threading.Thread(target=monitor_training_enhanced, name="TrainingMonitor")
-        monitor_thread.daemon = True
-        monitor_thread.start()
+        threading.Thread(target=monitor_training, args=(job,), name="TrainingMonitor", daemon=True).start()
         
         logger.info(f"Training started successfully with config: stations={config.get('numStations')}, steps={config.get('steps')}")
         
@@ -868,11 +874,10 @@ def start_training():
                 'custom_rewards': True,
                 'max_bikes': config.get('maxBikes', 'all')
             },
-            'estimated_duration_minutes': min(max(config.get('steps', 100000) / 1000, 5), 60)
+            'estimated_duration_minutes': min(max(int(config['steps']) / 1000, 5), 60)
         })
         
     except Exception as e:
-        training_state['is_training'] = False
         logger.error(f"Error starting training: {e}", exc_info=True)
         return jsonify({
             'error': f'Failed to start training: {str(e)}',
@@ -883,8 +888,6 @@ def start_training():
 @app.route('/api/training/status', methods=['GET'])
 def get_training_status():
     """Get current training status and progress."""
-    global training_state
-    
     # Process training metrics for frontend
     training_metrics = training_state.get('training_metrics', {})
     processed_metrics = {}
@@ -920,7 +923,8 @@ def get_training_status():
         'logs': training_state.get('log_messages', []),
         'metrics': training_state.get('metrics', {}),
         'training_metrics': processed_metrics,
-        'status': 'training' if training_state['is_training'] else ('completed' if training_state.get('results') else 'idle'),
+        'status': training_state['status'],
+        'error': training_state['error'],
         'message': training_state.get('log_messages', [''])[-1] if training_state.get('log_messages') else 'No status available',
         'has_valid_metrics': bool(processed_metrics.get('timesteps'))
     })
@@ -928,23 +932,60 @@ def get_training_status():
 @app.route('/api/training/cancel', methods=['POST'])
 def cancel_training():
     """Cancel ongoing training."""
-    global training_state
+    global current_job
     
-    if not training_state['is_training']:
-        return jsonify({'message': 'No training in progress to cancel'}), 200
+    with training_lock:
+        if not training_state['is_training']:
+            return jsonify({'message': 'No training in progress to cancel'}), 200
+        
+        job, current_job = current_job, None
+        training_state.update({'is_training': False, 'status': 'cancelled'})
+        log_training("Training cancelled by user")
     
-    training_state['cancel_requested'] = True
-    training_state['log_messages'].append(f"[{datetime.now().strftime('%H:%M:%S')}] Cancellation requested by user")
+    job.stop()
+    logger.info("Training cancelled by user")
+    return jsonify({'message': 'Training cancelled'})
+
+def create_test_environment(training_setup, start_date, end_date):
+    """Create an environment for the given days with the stations and rewards from training."""
+    bike_counts_path = get_data_file_path('stations.json')
+    station_info_path = get_data_file_path('output_1.json')
     
-    logger.info("Training cancellation requested by user")
-    return jsonify({'message': 'Training cancellation requested successfully'})
+    grouped_trips, grouped_bikes, station_uids, station_capacity_map, station_attrs, weather_data, station_hourly_patterns = (
+        load_and_process_data_with_date_range(
+            json_trips_path=get_data_file_path('trips.json'),
+            json_bike_counts_path=bike_counts_path,
+            station_capacity_map=build_station_capacity_mapping(bike_counts_path, station_info_path),
+            station_attributes_path=get_data_file_path('attributes.geojson'),
+            start_date=start_date,
+            end_date=end_date,
+            max_bikes_users=training_setup['max_bikes_users'],
+            station_uids=training_setup['station_uids']
+        )
+    )
+    distance_matrix, _ = build_distance_matrix(station_info_path, station_uids)
+    
+    return BikeSharingEnv(
+        grouped_trips=grouped_trips,
+        grouped_bike_counts=grouped_bikes,
+        station_uids=station_uids,
+        station_capacity=station_capacity_map,
+        station_attributes=station_attrs,
+        weather_data=weather_data,
+        max_bikes=50,
+        time_step_minutes=15,
+        max_episode_length=96,
+        adaptive_targets=True,
+        station_hourly_patterns=station_hourly_patterns,
+        reward_weights=training_setup['reward_weights'],
+        distance_matrix=distance_matrix,
+        station_info_json=station_info_path
+    )
 
 @app.route('/api/training/compare_models', methods=['POST'])
 @check_static_data_loaded
 def compare_models():
     """Compare baseline model vs user trained model."""
-    global training_state
-    
     if not training_state.get('results') or not training_state['results'].get('model_path'):
         return jsonify({'error': 'No trained model available for comparison'}), 400
     
@@ -953,120 +994,57 @@ def compare_models():
     if not os.path.exists(model_path):
         return jsonify({'error': 'Trained model file not found'}), 404
     
+    request_data = request.get_json(silent=True) or {}
+    test_period = request_data.get('testPeriod') or TRAINING_CONFIG['test_period']
+    start_date, end_date = test_period.get('start'), test_period.get('end')
+    error_msg = check_period(start_date, end_date)
+    if error_msg:
+        return jsonify({'error': 'Invalid testing period', 'message': error_msg}), 400
+    
     try:
-        logger.info("Starting model comparison: baseline vs user trained model")
+        # The stations, bikes and rewards come from the training run, not from the current form,
+        # which may have been changed since then
+        setup = load_training_setup(model_path)
+        logger.info(f"Comparing baseline vs user trained model: {len(setup['station_uids'])} stations, "
+                    f"period {start_date} to {end_date}")
         
-        request_data = request.get_json() or {}
-        config_from_results = training_state['results']
-        
-        # Extract training parameters
-        same_params = {
-            'trips_path': get_data_file_path('trips.json'),
-            'bike_counts_path': get_data_file_path('stations.json'),
-            'station_info_path': get_data_file_path('output_1.json'),
-            'attributes_path': get_data_file_path('attributes.geojson'),
-            'n_stations': request_data.get('numStations', 100),
-            'max_bikes_users': convert_max_bikes_param(request_data.get('maxBikes', None)),
-            'start_date': request_data.get('testPeriod', {}).get('start', "2023-11-16"),
-            'end_date': request_data.get('testPeriod', {}).get('end', "2023-11-22"),
-            'time_step_minutes': 15,
-            'max_episode_length': 96,
-            'reward_weights': config_from_results.get('reward_weights_used', OPTIMAL_REWARD_WEIGHTS)
-        }
-        
-        logger.info(f"Using parameters for comparison: stations={same_params['n_stations']}, "
-                   f"bikes={same_params['max_bikes_users']}, period={same_params['start_date']} to {same_params['end_date']}")
-        
-        # Environment factory with identical parameters
-        def create_identical_env():
-            from utils import build_distance_matrix
-            
-            valid_station_ids = load_station_ids_from_bikes_file(same_params['bike_counts_path'])
-            station_capacity_map = build_station_capacity_mapping(
-                same_params['bike_counts_path'], 
-                same_params['station_info_path']
-            )
-            
-            result = load_and_process_data_with_date_range(
-                json_trips_path=same_params['trips_path'],
-                json_bike_counts_path=same_params['bike_counts_path'],
-                station_capacity_map=station_capacity_map,
-                station_attributes_path=same_params['attributes_path'],
-                time_step_minutes=same_params['time_step_minutes'],
-                top_n_stations=same_params['n_stations'],
-                debug_mode=False,
-                start_date=same_params['start_date'],
-                end_date=same_params['end_date'],
-                max_bikes_users=same_params['max_bikes_users'],
-                status_queue=None
-            )
-            
-            grouped_trips, grouped_bikes, station_uids, station_capacity_map, station_attrs, weather_data, station_hourly_patterns = result
-            
-            distance_matrix, station_coords = build_distance_matrix(same_params['station_info_path'], station_uids)
-            
-            logger.info(f"Created environment with: {len(station_uids)} stations, "
-                       f"{len(grouped_trips)} time steps, same reward weights as training")
-            
-            return BikeSharingEnv(
-                grouped_trips=grouped_trips,
-                grouped_bike_counts=grouped_bikes,
-                station_uids=station_uids,
-                station_capacity=station_capacity_map,
-                station_attributes=station_attrs,
-                weather_data=weather_data,
-                max_bikes=50,
-                time_step_minutes=same_params['time_step_minutes'],
-                max_episode_length=same_params['max_episode_length'],
-                debug=False,
-                adaptive_targets=True,
-                station_hourly_patterns=station_hourly_patterns,
-                reward_weights=same_params['reward_weights'],
-                distance_matrix=distance_matrix,
-                station_info_json=same_params['station_info_path']
-            )
-        
-        # Run comparison
-        comparison_results = compare_models_baseline_vs_user(model_path, create_identical_env)
-        
-        logger.info(f"Model comparison completed. Results: {len(comparison_results)} models compared")
+        env = create_test_environment(setup, start_date, end_date)
+        comparison_results = compare_models_baseline_vs_user(model_path, env, seed=setup['seed'])
         
         # Add detailed comparison analysis
-        if 'baseline' in comparison_results and 'user' in comparison_results:
-            baseline = comparison_results['baseline']
-            user = comparison_results['user']
-            
-            success_improvement = user['success_rate'] - baseline['success_rate']
-            reward_improvement = user['avg_reward'] - baseline['avg_reward']
-            
-            baseline_avg_distance = np.mean([d.get('distance', 0) for d in baseline.get('decisions', [])])
-            user_avg_distance = np.mean([d.get('distance', 0) for d in user.get('decisions', [])])
-            
-            distance_efficiency = ((baseline_avg_distance - user_avg_distance) / max(baseline_avg_distance, 0.1)) * 100
-            
-            improvement_analysis = {
-                'success_rate_improvement': round(success_improvement, 2),
-                'success_rate_improvement_pct': round((success_improvement / max(baseline['success_rate'], 0.1)) * 100, 1),
-                'reward_improvement': round(reward_improvement, 2),
-                'distance_efficiency_improvement': round(distance_efficiency, 1),
-                'baseline_avg_distance': round(baseline_avg_distance, 2),
-                'user_avg_distance': round(user_avg_distance, 2),
-                'is_better': success_improvement > 0,
-                'performance_category': (
-                    'Excellent' if success_improvement > 15 else 
-                    'Good' if success_improvement > 5 else
-                    'Fair' if success_improvement > 0 else 
-                    'Needs Improvement'
-                ),
-                'comparison_fairness': 'Same parameters used for both models'
-            }
-            
-            comparison_results['improvement_analysis'] = improvement_analysis
+        baseline = comparison_results['baseline']
+        user = comparison_results['user']
+        success_improvement = user['success_rate'] - baseline['success_rate']
+        distance_change = baseline['avg_distance'] - user['avg_distance']
+        
+        comparison_results['improvement_analysis'] = {
+            'success_rate_improvement': round(success_improvement, 2),
+            'success_rate_improvement_pct': round((success_improvement / max(baseline['success_rate'], 0.1)) * 100, 1),
+            'reward_improvement': round(user['avg_reward'] - baseline['avg_reward'], 2),
+            'distance_efficiency_improvement': round(distance_change / max(baseline['avg_distance'], 0.1) * 100, 1),
+            'baseline_avg_distance': round(baseline['avg_distance'], 2),
+            'user_avg_distance': round(user['avg_distance'], 2),
+            'is_better': success_improvement > 0,
+            'performance_category': (
+                'Excellent' if success_improvement > 15 else 
+                'Good' if success_improvement > 5 else
+                'Fair' if success_improvement > 0 else 
+                'Needs Improvement'
+            ),
+            'comparison_fairness': 'Same parameters used for both models'
+        }
         
         return jsonify({
             'status': 'success',
             'comparison': comparison_results,
-            'test_configuration': same_params,
+            'test_configuration': {
+                'start_date': start_date,
+                'end_date': end_date,
+                'days': len(env.episode_starts),
+                'n_stations': len(setup['station_uids']),
+                'max_bikes_users': setup['max_bikes_users'],
+                'reward_weights': setup['reward_weights']
+            },
             'primary_metric': 'success_rate',
             'message': 'Model comparison completed with identical parameters',
             'fairness_note': 'Both models tested on identical data and environment setup'
@@ -1085,6 +1063,12 @@ def download_model():
     model_path = request.args.get('path')
     if not model_path:
         return jsonify({'error': 'Model path parameter required'}), 400
+    
+    # Only models saved by this application can be downloaded, never other files from the disk
+    models_dir = os.path.realpath(os.path.join(DATA_DIR, TRAINED_MODELS_SUBDIR))
+    model_path = os.path.realpath(model_path)
+    if not model_path.startswith(models_dir + os.sep) or not model_path.endswith('.zip'):
+        return jsonify({'error': 'Only trained models can be downloaded'}), 403
     
     if not os.path.exists(model_path):
         return jsonify({'error': 'Model file not found'}), 404
